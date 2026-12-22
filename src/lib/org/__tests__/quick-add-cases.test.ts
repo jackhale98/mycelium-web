@@ -88,6 +88,30 @@ const CASES: [string, Want][] = [
 	['I may call', { title: 'I may call' }],
 	['Read chapter 3', { title: 'Read chapter 3' }],
 	['Buy 2 apples', { title: 'Buy 2 apples' }],
+	// More ways to write a time.
+	['Call 3-4p', { s: '2026-10-30 15:00-16:00', title: 'Call' }],
+	['Call 3-4 p.m.', { s: '2026-10-30 15:00-16:00', title: 'Call' }],
+	['Lunch 11-1p', { s: '2026-10-30 11:00-13:00', title: 'Lunch' }],
+	['Call at 3:30', { s: '2026-10-30 15:30', title: 'Call' }],
+	['Call at 3:30-4:15', { s: '2026-10-30 15:30-16:15', title: 'Call' }],
+	['Call at 9:15', { s: '2026-10-30 09:15', title: 'Call' }],
+	// Written as a clock shows it, it's that time.
+	['Feed at 03:30', { s: '2026-10-30 03:30', title: 'Feed' }],
+	['Train 3:30', { s: '2026-10-30 03:30', title: 'Train' }],
+	['Send it due tomorrow at 5', { d: '2026-10-31 17:00', title: 'Send it' }],
+	['Send it due tomorrow evening', { d: '2026-10-31 18:00', title: 'Send it' }],
+	['Send it by tonight', { d: '2026-10-30 20:00', title: 'Send it' }],
+	// Numbers that only look like dates.
+	['Set up 24/7 support', { title: 'Set up 24/7 support' }],
+	['Buy 1/2 lb of beef', { title: 'Buy 1/2 lb of beef' }],
+	['Add 1 1/2 onions', { title: 'Add 1 1/2 onions' }],
+	['Pay rent 1/2', { s: '2027-01-02', title: 'Pay rent' }],
+	['Launch on 24/7', { s: '2027-07-24', title: 'Launch' }],
+	// Counts no calendar holds.
+	['Retire in 9999999 months', { title: 'Retire in 9999999 months' }],
+	['Retire in 9999999999 days', { title: 'Retire in 9999999999 days' }],
+	['Blink every 0 days', { title: 'Blink every 0 days' }],
+	['Blink every 99999999 weeks', { title: 'Blink every 99999999 weeks' }],
 ];
 
 const when = (w: { date: string; time: string | null; endTime: string | null } | null) =>

@@ -13,13 +13,15 @@
 /// day/2 weeks/monday/other friday/1st, biweekly, daily, weekly…, and every
 /// third Friday or every weekday, which org's repeaters can't say: just the
 /// next one, marked as such) and effort (~30m,
-/// ~1h30). A bare "at 3" means the afternoon (1–7) or the morning (8–11).
-/// Words that only look like dates (Tom, sat, the sun) stay words. Words in "quotes" are kept as they are. Every recognised
+/// ~1h30). A bare "at 3" (or "at 3:30") means the afternoon (1–7) or the
+/// morning (8–11). Words that only look like dates (Tom, sat, the sun, 24/7,
+/// 1/2 cup) stay words. Tags are written as org can read them (#work-stuff
+/// becomes work_stuff). Words in "quotes" are kept as they are. Every recognised
 /// part keeps its place in the text, so it can be shown, and undone by
 /// passing its start in `keep`.
 
 import { addDays } from './date';
-import { headlineAt, setHeadlineTags, setPriority, setTodoKeyword } from './headline';
+import { headlineAt, normaliseTag, setHeadlineTags, setPriority, setTodoKeyword } from './headline';
 import { setPlanning } from './planning';
 import { getProperty, setProperty } from './properties';
 import { applyChanges } from './text';
@@ -126,8 +128,19 @@ const CLOCK24 = '\\d{1,2}:\\d{2}';
 const RANGE = `\\d{1,2}(?::\\d{2})?\\s*(?:[ap]\\.?m\\.?)?\\s*(?:-|–|to)\\s*${CLOCK12}|${CLOCK24}\\s*(?:-|–|to)\\s*${CLOCK24}`;
 const TIME = `${RANGE}|${CLOCK12}|${CLOCK24}|noon|midnight`;
 
+/** A time in a phrase about a day: `3pm`, `at 3pm`, or a bare `at 3`. */
+const AT_TIME = `(?:at\\s+)?(?:${TIME})|at\\s+\\d{1,2}`;
+
 /** Whole words only: not inside another word, a #tag or a number. */
-const word = (body: string) => new RegExp(`(?<![\\w#:@-])(?:${body})(?![\\w])`, 'gi');
+const word = (body: string) =>
+	new RegExp(`(?<![\\p{L}\\p{N}_#:@-])(?:${body})(?![\\p{L}\\p{N}_])`, 'giu');
+
+/** What follows a fraction (`1/2 cup`, `3/4 of the list`), so it isn't a date. */
+const AFTER_FRACTION =
+	/^\s*(?:lbs?|pounds?|kgs?|g|grams?|oz|ounces?|cups?|tsps?|tbsps?|teaspoons?|tablespoons?|inch(?:es)?|cm|mm|m|km|miles?|mi|gal(?:lons?)?|pints?|quarts?|lit(?:er|re)s?|l|ml|hours?|hrs?|dozen|marathon|price|off|of|an?)(?![\p{L}\p{N}_])/iu;
+
+/** More days, weeks or months than anyone means (and than dates can hold). */
+const MAX_COUNT = 36500;
 
 /** The weekday index (0 = Sunday) a word names. */
 function weekdayIndex(text: string): number {
@@ -176,6 +189,7 @@ function readDate(phrase: string, today: string): string | null {
 	if (e) {
 		const base = e[3] === 'tomorrow' ? addDays(today, 1) : today;
 		const n = count(e[1]!);
+		if (n > MAX_COUNT) return null;
 		return e[2] === 'month' ? addMonths(base, n) : addDays(base, e[2] === 'week' ? n * 7 : n);
 	}
 	e = /^(?:the )?(\d{1,2})(?:st|nd|rd|th)$/.exec(p);
@@ -205,6 +219,7 @@ function readDate(phrase: string, today: string): string | null {
 	m = /^in (\S+) (day|week|month)s?$/.exec(p);
 	if (m) {
 		const n = count(m[1]!);
+		if (n > MAX_COUNT) return null;
 		return m[2] === 'month' ? addMonths(today, n) : addDays(today, m[2] === 'week' ? n * 7 : n);
 	}
 	m =
@@ -267,16 +282,32 @@ function readClock(text: string, fallback?: 'am' | 'pm'): string | null {
 function readTime(phrase: string): { time: string; endTime: string | null } | null {
 	const parts = phrase.split(/\s*(?:-|–|\bto\b)\s*/i);
 	if (parts.length === 2) {
-		const endHalf = /(am|pm)\s*$/i.exec(parts[1]!)?.[1]?.toLowerCase() as 'am' | 'pm' | undefined;
+		// "4pm", "4p" and "4 p.m." all say it for the start too.
+		const half = /([ap])\.?(?:m\.?)?\s*$/i.exec(parts[1]!)?.[1]?.toLowerCase();
+		const endHalf = half ? (`${half}m` as 'am' | 'pm') : undefined;
 		const end = readClock(parts[1]!);
 		let start = readClock(parts[0]!, endHalf);
 		// "11-1pm": the start is the morning before an afternoon end.
-		if (start && end && start > end && endHalf === 'pm' && !/am|pm/i.test(parts[0]!))
+		if (start && end && start > end && endHalf === 'pm' && !/[ap]/i.test(parts[0]!))
 			start = readClock(parts[0]!, 'am');
 		return start && end && end > start ? { time: start, endTime: end } : null;
 	}
 	const time = readClock(phrase);
 	return time ? { time, endTime: null } : null;
+}
+
+/**
+ * A time as people say it: `at 3` and `at 3:30` are the afternoon for 1–7 and
+ * the morning for 8–11; `3:30` alone, or `at 03:30`, is the clock's.
+ */
+function readSpokenTime(phrase: string): { time: string; endTime: string | null } | null {
+	const said = /^at\s/i.test(phrase);
+	const bare = phrase.replace(/^(?:at|from)\s+/i, '');
+	const t = readTime(/^\d{1,2}$/.test(bare) ? `${bare}:00` : bare);
+	if (!t || !said || /[apn]/i.test(bare) || !/^[1-7](?!\d)/.test(bare)) return t;
+	const later = (time: string) =>
+		time < '12:00' ? `${Number(time.slice(0, 2)) + 12}${time.slice(2)}` : time;
+	return { time: later(t.time), endTime: t.endTime && later(t.endTime) };
 }
 
 /** When "tomorrow morning" and the like start. */
@@ -370,6 +401,7 @@ function readRepeat(
 	m = /^every (other )?(?:(\S+) )?(day|week|month|year)s?$/.exec(p);
 	if (m) {
 		const n = m[1] ? 2 : m[2] ? count(m[2]) : 1;
+		if (n < 1 || n > MAX_COUNT) return null;
 		return { repeater: `+${n}${m[3]![0]}` };
 	}
 	m = /^every (\w+)$/.exec(p);
@@ -387,6 +419,14 @@ function readEffort(text: string): number | null {
 	const minutes = m[3] ? Number(m[3]) : Math.round(Number(m[1]) * 60) + Number(m[2] ?? 0);
 	return minutes > 0 ? minutes : null;
 }
+
+/** The tags in `#a:b-c`, as org can read them: `a`, `b_c`. */
+const tagsIn = (text: string) =>
+	text
+		.replace(/^#/, '')
+		.split(':')
+		.map(normaliseTag)
+		.filter((t) => t !== null);
 
 /** Read a quick-add line. */
 export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd {
@@ -419,6 +459,14 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd 
 	let scheduledTime: { time: string; endTime: string | null } | null = null;
 	/** A time from a part of the day ("tomorrow evening"), if no clock time is given. */
 	let partTime: string | null = null;
+	/** A day, and the time its part of the day starts ("tomorrow evening"). */
+	const readDay = (phrase: string) => {
+		const part = new RegExp(`\\s+(${PART_OF_DAY})$`, 'i').exec(phrase);
+		const days = part && !/^this\s/i.test(phrase) ? phrase.slice(0, part.index) : phrase;
+		const date = readDate(days, today);
+		const partWord = part?.[1] ?? (/^(?:tonight|tonite)$/i.test(days.trim()) ? 'night' : null);
+		return { days, date, time: partWord ? PART_TIMES[partWord.toLowerCase()]! : null };
+	};
 	/** A clock time right after `at` (so "sat 1pm" is a day, "I sat down" isn't). */
 	const timeFollows = (at: number) => /^\s+(?:at\s+)?\d/.test(text.slice(at));
 
@@ -470,9 +518,10 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd 
 		}
 	}
 
-	scan(/(?<![\w#])#([\w@-]+(?::[\w@-]+)*)/g, 'tag', (m) => {
-		for (const t of m[1]!.split(':')) if (t && !result.tags.includes(t)) result.tags.push(t);
-		return true;
+	scan(/(?<![\p{L}\p{N}_#])#([\p{L}\p{N}_@%-]+(?::[\p{L}\p{N}_@%-]+)*)/gu, 'tag', (m) => {
+		const tags = tagsIn(m[1]!);
+		for (const t of tags) if (!result.tags.includes(t)) result.tags.push(t);
+		return tags.length > 0;
 	});
 	scan(/(?<![\w!])!([A-Ca-c1-3])(?![\w])/g, 'priority', (m) => {
 		const p = m[1]!.toUpperCase();
@@ -491,17 +540,22 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd 
 	);
 	// Deadlines first, so "due fri" isn't read as a plain date.
 	scan(
-		word(`(?:due|by|deadline)(?:\\s+on)?\\s+(?:${DATE})(?:\\s+(?:at\\s+)?(?:${TIME}))?`),
+		word(
+			`(?:due|by|deadline)(?:\\s+on)?\\s+(?:${DATE})(?:\\s+${PART_OF_DAY})?(?:\\s+(?:${AT_TIME}))?`,
+		),
 		'deadline',
 		(m) => {
 			if (result.deadline) return false;
 			const rest = m[0].replace(/^(?:due|by|deadline)(?:\s+on)?\s+/i, '');
-			const t = new RegExp(`(?:\\s+(?:at\\s+)?)(${TIME})$`, 'i').exec(rest);
-			const datePhrase = t ? rest.slice(0, t.index) : rest;
-			const date = readDate(datePhrase, today);
-			if (!date) return false;
-			const time = t ? readTime(t[1]!) : null;
-			result.deadline = { date, time: time?.time ?? null, endTime: time?.endTime ?? null };
+			const t = new RegExp(`\\s+(${AT_TIME})$`, 'i').exec(rest);
+			const day = readDay(t ? rest.slice(0, t.index) : rest);
+			if (!day.date) return false;
+			const time = t ? readSpokenTime(t[1]!) : null;
+			result.deadline = {
+				date: day.date,
+				time: time?.time ?? day.time,
+				endTime: time?.endTime ?? null,
+			};
 			return true;
 		},
 	);
@@ -531,10 +585,8 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd 
 	);
 	scan(word(`(?:on\\s+)?(?:${DATE})(?:\\s+${PART_OF_DAY})?`), 'date', (m) => {
 		if (scheduledDate && parts.some((p) => p.kind === 'date')) return false;
-		let phrase = m[0].replace(/^on\s+/i, '');
-		const part = new RegExp(`\\s+(${PART_OF_DAY})$`, 'i').exec(phrase);
-		if (part && !/^this\s/i.test(phrase)) phrase = phrase.slice(0, part.index);
-		const bare = phrase.trim();
+		const { days, date, time } = readDay(m[0].replace(/^on\s+/i, ''));
+		const bare = days.trim();
 		// "Tom" is a name; only "tom" is tomorrow.
 		if (/^tom$/i.test(bare) && bare !== 'tom') return false;
 		// "sat", "sun" and "wed" are words too: a day only after "on" or before a time.
@@ -544,25 +596,23 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAdd 
 			!timeFollows(m.index! + m[0].length)
 		)
 			return false;
-		const date = readDate(phrase, today);
+		// "24/7" and fractions ("1/2 cup", "2 1/2 miles") aren't dates either.
+		if (
+			/^\d{1,2}\/\d{1,2}$/.test(bare) &&
+			!/^on\s/i.test(m[0]) &&
+			(bare === '24/7' ||
+				AFTER_FRACTION.test(text.slice(m.index! + m[0].length)) ||
+				(/\/(?:[2-9]|1[06])$/.test(bare) && /\d\s+$/.test(text.slice(0, m.index))))
+		)
+			return false;
 		if (!date) return false;
 		scheduledDate = date;
-		const partWord = part?.[1] ?? (/^(?:tonight|tonite)$/i.test(bare) ? 'night' : null);
-		if (partWord) partTime = PART_TIMES[partWord.toLowerCase()] ?? null;
+		if (time) partTime = time;
 		return true;
 	});
 	scan(word(`(?:at\\s+|from\\s+)?(?:${TIME})|at\\s+\\d{1,2}`), 'time', (m) => {
 		if (scheduledTime) return false;
-		// "at 3": the afternoon for 1–7, the morning for 8–11, as people mean it.
-		const bare = /^at\s+(\d{1,2})$/i.exec(m[0]);
-		if (bare) {
-			let h = Number(bare[1]);
-			if (h >= 1 && h <= 7) h += 12;
-			if (h > 23) return false;
-			scheduledTime = { time: `${String(h).padStart(2, '0')}:00`, endTime: null };
-			return true;
-		}
-		const t = readTime(m[0].replace(/^(?:at|from)\s+/i, ''));
+		const t = readSpokenTime(m[0]);
 		if (!t) return false;
 		scheduledTime = t;
 		return true;
@@ -623,7 +673,9 @@ export function describeQuickPart(part: QuickPart, q: QuickAdd, today: string): 
 		`${day(w.date)}${w.time ? ` ${w.time}${w.endTime ? `–${w.endTime}` : ''}` : ''}`;
 	switch (part.kind) {
 		case 'tag':
-			return part.text;
+			return tagsIn(part.text)
+				.map((t) => `#${t}`)
+				.join(' ');
 		case 'priority':
 			return `Priority ${q.priority}`;
 		case 'state':
@@ -657,7 +709,7 @@ const TAGS_COLUMN = 77;
 function alignTags(entry: string): string {
 	const nl = entry.indexOf('\n');
 	const line = nl === -1 ? entry : entry.slice(0, nl);
-	const m = /^(.*?\S)[ \t]+(:[\w@#%:]+:)[ \t]*$/.exec(line);
+	const m = /^(.*?\S)[ \t]+(:[\p{L}\p{N}_@#%:]+:)[ \t]*$/u.exec(line);
 	if (!m) return entry;
 	const [, head, block] = m as unknown as [string, string, string];
 	const pad = Math.max(1, TAGS_COLUMN - [...head].length - [...block].length);
