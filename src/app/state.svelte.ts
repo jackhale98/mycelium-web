@@ -8,6 +8,7 @@
 
 import { panes } from './panes.svelte';
 import {
+	detectEol,
 	applyChanges,
 	applyQuickAdd,
 	isHabit,
@@ -1523,7 +1524,7 @@ class AppState {
 		const file = this.vault.file(path);
 		const t = file && tableAt(file.source, offset);
 		if (!file || !t || file.source.slice(t.from, t.to) !== before) return false;
-		const text = formatTable(rows, t.indent);
+		const text = formatTable(rows, t.indent, detectEol(file.source));
 		if (text !== before)
 			this.#write(
 				path,

@@ -320,7 +320,7 @@
 					>
 				</h2>
 				{#if day.items.length}
-					<AgendaList items={day.items} {today} {onTop} grid={day.date === today} />
+					<AgendaList items={day.items} {today} {onTop} date={day.date} grid={day.date === today} />
 				{/if}
 			</section>
 		{/each}

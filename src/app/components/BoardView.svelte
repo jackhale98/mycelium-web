@@ -5,6 +5,7 @@
 	// dragging. Cards sort by priority, then due date: org has no order of
 	// its own for them, and none is written into the notes.
 	import type { AgendaItem } from '$lib/vault/vault';
+	import { agendaStamp } from '../agenda';
 	import { href } from '../router.svelte';
 	import { app } from '../state.svelte';
 	import { relativeDay } from '../util';
@@ -57,7 +58,7 @@
 	const shown = $derived(hasOther ? [...columns, OTHER] : columns);
 
 	const PRIORITY = (p: string | null) => (p ? p.charCodeAt(0) : 1000);
-	const due = (i: AgendaItem) => (i.deadline ?? i.scheduled)?.date ?? '9999';
+	const due = (i: AgendaItem) => agendaStamp(i, today)?.ts.date ?? '9999';
 	function sortCards(list: AgendaItem[], column: string): AgendaItem[] {
 		if (column !== OTHER && isDone(column))
 			return list
@@ -202,15 +203,12 @@
 								>
 								<span class="where">{card.node?.title ?? fileTitle(card.file)}</span>
 								{#if card.deadline || card.scheduled || card.tags.length}
+									{@const stamp = agendaStamp(card, today)}
+									{@const deadline = stamp?.kind === 'DEADLINE'}
 									<span class="meta">
-										{#if card.deadline}<span class="when" class:late={card.deadline.date < today}
-												><Icon name="alert" size={11} />{relativeDay(
-													card.deadline.date,
-													today,
-												)}</span
-											>{:else if card.scheduled}<span class="when"
-												><Icon name="calendar" size={11} />{relativeDay(
-													card.scheduled.date,
+										{#if stamp}<span class="when" class:late={deadline && stamp.ts.date < today}
+												><Icon name={deadline ? 'alert' : 'calendar'} size={11} />{relativeDay(
+													stamp.ts.date,
 													today,
 												)}</span
 											>{/if}

@@ -558,6 +558,7 @@
 		{today}
 		empty="Nothing on this day."
 		{onTop}
+		date={selected}
 		grid={selected === today}
 	/>
 {/snippet}
