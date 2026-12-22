@@ -189,6 +189,9 @@ class Reminders {
 		if (this.#pushTimer) clearTimeout(this.#pushTimer);
 		this.#pushTimer = setTimeout(() => {
 			this.#pushTimer = null;
+			// The list replaces the worker's: not while the vault is still opening (or waits for
+			// access to its folder), nor for a look at the demo.
+			if (this.settings.enabled && !app.opened) return;
 			void import('./push')
 				.then((p) => p.uploadPush(this.settings))
 				.then(() => (this.pushError = null))
@@ -237,6 +240,7 @@ class Reminders {
 		const onMessage = (e: MessageEvent) => {
 			const data = e.data as { type?: string; hash?: string } | null;
 			if (data?.type === 'open' && data.hash?.startsWith('#/')) location.hash = data.hash;
+			if (data?.type === 'push-changed') this.queuePush(0);
 		};
 		navigator.serviceWorker?.addEventListener('message', onMessage);
 		return () => {

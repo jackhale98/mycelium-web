@@ -57,6 +57,14 @@ test('typing in a file with Windows line endings keeps them', async ({ page }) =
 	await expect.poll(() => onDisk(page)).toBe(`${crlf}More.\r\nEnd`);
 });
 
+test('the last words typed are saved when the page is left at once', async ({ page }) => {
+	await openFolder(page, NOTE);
+	await typeAtEnd(page, 'Last words');
+	await page.goto('app#/settings');
+	await page.reload();
+	await expect.poll(() => onDisk(page)).toBe(`${NOTE}Last words`);
+});
+
 test('an address with a stray % opens', async ({ page }) => {
 	await open(page, 'app#/search/100%');
 	await expect(page.getByRole('main').getByRole('searchbox').first()).toHaveValue('100%');

@@ -207,6 +207,102 @@ describe('ReminderQueue', () => {
 	});
 });
 
+describe('a push service or browser that gets in the way', () => {
+	const MINUTE = 60_000;
+	async function setup(reminders: { at: number; payload: string }[]) {
+		vi.useFakeTimers({ now: Date.UTC(2026, 9, 28, 9), toFake: ['Date'] });
+		const mem = memoryStorage();
+		const queue = new ReminderQueue({ storage: mem.storage }, await vapidKeys());
+		const send = (list: typeof reminders) =>
+			queue.fetch(
+				new Request('https://queue/', {
+					method: 'PUT',
+					body: JSON.stringify({ endpoint: ENDPOINT, reminders: list }),
+				}),
+			);
+		await send(reminders.map((r) => ({ ...r, at: Date.now() + r.at })));
+		const left = () =>
+			(mem.data.get('queue') as { reminders: { payload: string }[] } | undefined)?.reminders.map(
+				(r) => r.payload,
+			);
+		return { mem, queue, send, left, now: Date.now() };
+	}
+	const answer = (reply: () => Response | Promise<Response>) => {
+		const fetch = vi.fn(async () => reply());
+		vi.stubGlobal('fetch', fetch);
+		return fetch;
+	};
+
+	it('tries again after a failure on the way, for up to an hour', async () => {
+		const failures = [
+			() => new Response(null, { status: 429, headers: { 'Retry-After': '120' } }),
+			() => new Response(null, { status: 503 }),
+			() => Promise.reject(new TypeError('network')),
+		];
+		for (const fail of failures) {
+			const { mem, queue, left, now } = await setup([
+				{ at: 0, payload: 'AQ' },
+				{ at: 300 * MINUTE, payload: 'Ag' },
+			]);
+			answer(fail);
+			await queue.alarm();
+			expect(left()).toEqual(['AQ', 'Ag']);
+			expect(mem.alarm()).toBe(now + (fail === failures[0] ? 2 : 1) * MINUTE);
+
+			vi.setSystemTime(now + 2 * MINUTE);
+			const ok = answer(() => new Response(null, { status: 201 }));
+			await queue.alarm();
+			expect(ok).toHaveBeenCalledTimes(1);
+			expect(left()).toEqual(['Ag']);
+			expect(mem.alarm()).toBe(now + 300 * MINUTE);
+		}
+		const { queue, left, now } = await setup([{ at: 0, payload: 'AQ' }]);
+		vi.setSystemTime(now + 61 * MINUTE);
+		const late = answer(() => new Response(null, { status: 201 }));
+		await queue.alarm();
+		expect(late).not.toHaveBeenCalled();
+		expect(left()).toEqual([]);
+	});
+
+	it('drops a message the push service refuses', async () => {
+		const { queue, left } = await setup([{ at: 0, payload: 'AQ' }]);
+		answer(() => new Response(null, { status: 413 }));
+		await queue.alarm();
+		expect(left()).toEqual([]);
+	});
+
+	it('keeps a list that arrives while reminders are being sent', async () => {
+		const { queue, send, left, mem, now } = await setup([
+			{ at: 0, payload: 'AQ' },
+			{ at: 60 * MINUTE, payload: 'Ag' },
+		]);
+		answer(async () => {
+			await send([
+				{ at: now, payload: 'resealed' },
+				{ at: now + 90 * MINUTE, payload: 'new' },
+			]);
+			return new Response(null, { status: 201 });
+		});
+		await queue.alarm();
+		expect(left()).toEqual(['new']);
+		expect(mem.alarm()).toBe(now + 90 * MINUTE);
+	});
+
+	it('stays forgotten when asked to forget while sending', async () => {
+		const { queue, mem } = await setup([
+			{ at: 0, payload: 'AQ' },
+			{ at: 60 * MINUTE, payload: 'Ag' },
+		]);
+		answer(async () => {
+			await queue.fetch(new Request('https://queue/', { method: 'DELETE' }));
+			return new Response(null, { status: 201 });
+		});
+		await queue.alarm();
+		expect(mem.data.size).toBe(0);
+		expect(mem.alarm()).toBeNull();
+	});
+});
+
 describe('/push routes', () => {
 	const ORIGIN = 'https://app.example';
 	const base: Env = { ALLOWED_ORIGINS: ORIGIN };

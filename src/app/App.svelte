@@ -94,7 +94,7 @@
 
 	// Persist pending commits when the tab is hidden or closed.
 	$effect(() => {
-		const flush = () => void app.flush().then(() => app.workspace?.repo.flush());
+		const flush = () => void app.leave();
 		const shown = () => {
 			if (document.visibilityState === 'hidden') flush();
 			else void app.refreshFolder();
@@ -102,7 +102,16 @@
 		document.addEventListener('visibilitychange', shown);
 		// (Leaving the page: it may still count as visible.)
 		addEventListener('pagehide', flush);
+		// Back from another window beside this one (Emacs, say), which was never hidden.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const onFocus = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => void app.refreshFolder(), 300);
+		};
+		addEventListener('focus', onFocus);
 		return () => {
+			clearTimeout(timer);
+			removeEventListener('focus', onFocus);
 			document.removeEventListener('visibilitychange', shown);
 			removeEventListener('pagehide', flush);
 		};

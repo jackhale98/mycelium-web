@@ -143,6 +143,8 @@ interface TokenResponse {
 	expires_in?: number;
 	error?: string;
 	error_description?: string;
+	/** The service failed, rather than refused. */
+	unavailable?: boolean;
 }
 
 function toTokenSet(provider: OAuthProvider, body: TokenResponse, now = Date.now()): TokenSet {
@@ -171,6 +173,7 @@ async function post(url: string, body: object): Promise<TokenResponse> {
 		if (parsed.expires_in) parsed.expires_in = Number(parsed.expires_in);
 	}
 	if (!res.ok && !parsed.error) parsed.error = text || `HTTP ${res.status}`;
+	if (res.status === 429 || res.status >= 500) parsed.unavailable = true;
 	return parsed;
 }
 
@@ -329,6 +332,13 @@ export function needsRefresh(
 	);
 }
 
+/** Renewing a sign-in failed on the way there: the sign-in itself may be fine. */
+export class SignInUnreachable extends Error {
+	constructor() {
+		super('Couldn’t reach the sign-in service. Check your connection and try again.');
+	}
+}
+
 /** Swap a refresh token for fresh credentials. */
 export async function refreshCredentials(
 	provider: OAuthProvider,
@@ -341,7 +351,10 @@ export async function refreshCredentials(
 	const body = await post(`${config.worker.replace(/\/$/, '')}/oauth/${provider}/refresh`, {
 		refresh_token: refresh,
 		...(provider === 'bitbucket' ? {} : { redirect_uri: redirectUri }),
+	}).catch(() => {
+		throw new SignInUnreachable();
 	});
+	if (body.unavailable) throw new SignInUnreachable();
 	const tokens = toTokenSet(provider, body);
 	return credentialsFrom({ ...tokens, refreshToken: tokens.refreshToken ?? refresh });
 }
@@ -362,13 +375,33 @@ export interface Account {
 	login: string;
 }
 
-const api = async <T>(url: string, token: string): Promise<T> => {
+const get = async (url: string, token: string): Promise<Response> => {
 	const res = await fetch(url, {
 		headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
 	});
 	if (!res.ok) throw new Error(`${new URL(url).host} answered ${res.status}`);
-	return (await res.json()) as T;
+	return res;
 };
+
+const api = async <T>(url: string, token: string): Promise<T> =>
+	(await (await get(url, token)).json()) as T;
+
+/** Most pages of a listing to read: accounts with more still find a repository by its URL. */
+const MAX_PAGES = 20;
+
+/** Every page of a listing whose `Link` header names the next one (GitHub, GitLab). */
+async function pages<T>(url: string, token: string): Promise<T[]> {
+	const out: T[] = [];
+	let next: string | undefined = url;
+	for (let n = 0; next && n < MAX_PAGES; n += 1) {
+		const res = await get(next, token);
+		out.push((await res.json()) as T);
+		const link = /<([^>]+)>\s*;[^,]*\brel="next"/.exec(res.headers.get('Link') ?? '')?.[1];
+		// The token goes only to the host it's for.
+		next = link && new URL(link).origin === new URL(url).origin ? link : undefined;
+	}
+	return out;
+}
 
 /** Who signed in, with a commit identity that attributes commits to them. */
 export async function fetchAccount(provider: OAuthProvider, token: string): Promise<Account> {
@@ -411,13 +444,13 @@ export async function fetchAccount(provider: OAuthProvider, token: string): Prom
 export async function fetchRepos(provider: OAuthProvider, token: string): Promise<RemoteRepo[]> {
 	if (provider === 'github') {
 		// A GitHub App's user token sees the repositories the app is installed on.
-		const inst = await api<{ installations: { id: number }[] }>(
-			'https://api.github.com/user/installations',
+		const inst = await pages<{ installations: { id: number }[] }>(
+			'https://api.github.com/user/installations?per_page=100',
 			token,
 		);
 		const repos: RemoteRepo[] = [];
-		for (const { id } of inst.installations) {
-			const page = await api<{
+		for (const { id } of inst.flatMap((p) => p.installations)) {
+			const list = await pages<{
 				repositories: {
 					full_name: string;
 					clone_url: string;
@@ -426,7 +459,7 @@ export async function fetchRepos(provider: OAuthProvider, token: string): Promis
 					pushed_at: string | null;
 				}[];
 			}>(`https://api.github.com/user/installations/${id}/repositories?per_page=100`, token);
-			for (const r of page.repositories)
+			for (const r of list.flatMap((p) => p.repositories))
 				repos.push({
 					slug: r.full_name,
 					cloneUrl: r.clone_url,
@@ -438,7 +471,7 @@ export async function fetchRepos(provider: OAuthProvider, token: string): Promis
 		return repos.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
 	}
 	if (provider === 'gitlab') {
-		const list = await api<
+		const list = await pages<
 			{
 				path_with_namespace: string;
 				http_url_to_repo: string;
@@ -450,7 +483,7 @@ export async function fetchRepos(provider: OAuthProvider, token: string): Promis
 			'https://gitlab.com/api/v4/projects?membership=true&simple=true&order_by=last_activity_at&per_page=100',
 			token,
 		);
-		return list.map((r) => ({
+		return list.flat().map((r) => ({
 			slug: r.path_with_namespace,
 			cloneUrl: r.http_url_to_repo,
 			defaultBranch: r.default_branch,
@@ -458,7 +491,7 @@ export async function fetchRepos(provider: OAuthProvider, token: string): Promis
 			updatedAt: r.last_activity_at,
 		}));
 	}
-	const page = await api<{
+	type Page = {
 		values: {
 			full_name: string;
 			is_private: boolean;
@@ -466,8 +499,17 @@ export async function fetchRepos(provider: OAuthProvider, token: string): Promis
 			mainbranch?: { name: string };
 			links: { clone: { name: string; href: string }[] };
 		}[];
-	}>('https://api.bitbucket.org/2.0/repositories?role=member&sort=-updated_on&pagelen=100', token);
-	return page.values.map((r) => ({
+		next?: string;
+	};
+	const values: Page['values'] = [];
+	let next: string | undefined =
+		'https://api.bitbucket.org/2.0/repositories?role=member&sort=-updated_on&pagelen=100';
+	for (let n = 0; next?.startsWith('https://api.bitbucket.org/') && n < MAX_PAGES; n += 1) {
+		const page: Page = await api<Page>(next, token);
+		values.push(...page.values);
+		next = page.next;
+	}
+	return values.map((r) => ({
 		slug: r.full_name,
 		cloneUrl: (
 			r.links.clone.find((c) => c.name === 'https')?.href ??

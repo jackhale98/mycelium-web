@@ -72,7 +72,7 @@ function cors(origin: string, extra: Record<string, string> = {}): Headers {
 		'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PROPFIND, MKCOL, OPTIONS',
 		'Access-Control-Allow-Headers':
 			'Authorization, Content-Type, Content-Encoding, Git-Protocol, Accept, Depth, If-Match, If-None-Match',
-		'Access-Control-Expose-Headers': 'Content-Type, WWW-Authenticate, ETag, OC-ETag',
+		'Access-Control-Expose-Headers': 'Content-Type, WWW-Authenticate, ETag, OC-ETag, Retry-After',
 		'Access-Control-Max-Age': '86400',
 		Vary: 'Origin',
 		'Cache-Control': 'no-store',
@@ -208,7 +208,7 @@ async function oauth(request: Request, env: Env, url: URL, origin: string): Prom
 
 const DAV_METHODS = new Set(['PROPFIND', 'GET', 'PUT', 'DELETE', 'MKCOL']);
 const DAV_REQUEST = ['authorization', 'content-type', 'depth', 'if-match', 'if-none-match'];
-const DAV_RESPONSE = ['content-type', 'etag', 'oc-etag', 'dav'];
+const DAV_RESPONSE = ['content-type', 'etag', 'oc-etag', 'dav', 'retry-after'];
 /** Notes are small; refuse anything that isn't. */
 const DAV_MAX_BODY = 20 * 1024 * 1024;
 
@@ -217,7 +217,10 @@ export function isPublicHost(host: string): boolean {
 	const h = host.toLowerCase();
 	if (!/^[a-z0-9.-]+(:\d+)?$/.test(h)) return false;
 	const name = h.replace(/:\d+$/, '');
-	if (!name.includes('.') || /^[\d.]+$/.test(name)) return false;
+	// Every part a name, the last one starting with a letter: `127.0.0.1` can also be
+	// written `0x7f.0.0.1` or `0177.0.0.0x1`, and `localhost.` is still localhost.
+	const parts = name.split('.');
+	if (parts.length < 2 || parts.includes('') || !/^[a-z]/.test(parts.at(-1)!)) return false;
 	return !/(^|\.)(localhost|local|internal|lan|home\.arpa)$/.test(name);
 }
 

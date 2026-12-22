@@ -73,3 +73,31 @@ export function mergeText(base: string, ours: string, theirs: string): MergeResu
 	}
 	return { clean, text, hunks };
 }
+
+/** What was chosen for a file in the conflict resolver, and the two versions it was chosen from. */
+export type Resolution =
+	| { text: string; ours: string; theirs: string }
+	/** A file that isn't text: one side whole. `ours` and `theirs` are its contents' ids. */
+	| { pick: 'ours' | 'theirs'; ours: string; theirs: string };
+
+/** The file with one side taken where both changed the same lines, and everything else merged. */
+export function takeSide(hunks: MergeHunk[], side: 'ours' | 'theirs'): string {
+	return hunks.map((h) => (h.conflict ? h.conflict[side] : (h.ok ?? ''))).join('');
+}
+
+/**
+ * The chosen text for the versions there are now. If either side has changed
+ * since the choice was made, those changes are merged into it; `null` when
+ * they overlap it, so the choice has to be made again.
+ */
+export function applyResolution(
+	resolution: Resolution | undefined,
+	ours: string,
+	theirs: string,
+): string | null {
+	if (!resolution || !('text' in resolution)) return null;
+	const mine = mergeText(resolution.ours, ours, resolution.text);
+	if (!mine.clean) return null;
+	const both = mergeText(resolution.theirs, mine.text, theirs);
+	return both.clean ? both.text : null;
+}

@@ -82,17 +82,21 @@ import {
 } from '$lib/org';
 import type { FileConflict, FileStatus, LoadProgress, Workspace } from '$lib/git/workspace';
 import type { CloudState, KeywordTone, SavedAgendaView, VaultRecord } from '$lib/store/db';
-import type { FolderWorkspace } from '$lib/vault/folder';
-import type { CloudWorkspace } from '$lib/sync/workspace';
-import { RemoteAuthError, RemoteNotFound } from '$lib/sync/remote';
+import { exclusive } from '$lib/store/lock';
+import type { FolderWorkspace, OutsideChange } from '$lib/vault/folder';
+import type { CloudChange, CloudWorkspace } from '$lib/sync/workspace';
+import { mergeText, type Resolution } from '$lib/git/merge';
+import { RemoteAuthError, RemoteError, RemoteNotFound } from '$lib/sync/remote';
 import { nextCheckDelay, saveDataOn } from '$lib/sync/schedule';
 import {
 	dailyDate,
 	dailyPath,
 	DEFAULT_LAYOUT,
+	inVault,
 	nodePath,
 	type VaultLayout,
 } from '$lib/vault/layout';
+import { NotUtf8 } from '$lib/vault/files';
 import { buildSearch } from '$lib/vault/search';
 import {
 	findMentions,
@@ -105,8 +109,9 @@ import { Vault } from '$lib/vault/vault';
 import { keepLength } from './keep-length';
 import { fromMinutes } from './planner';
 import { demoDay, demoSources } from './demo';
-import { href } from './router.svelte';
 import { saveDrafts } from './drafts';
+import { forgetNoted, notedEdits, putBack, Unsaved } from './unsaved';
+import { href } from './router.svelte';
 import { TabLink, type TabMessage } from './tabs';
 import { inboxEntries } from './inbox';
 import { slugify } from './util';
@@ -233,7 +238,7 @@ export interface CloudSyncStatus {
 	message?: string;
 }
 
-type CloudSyncOptions = { auto?: boolean; resolutions?: Map<string, string> | undefined };
+type CloudSyncOptions = { auto?: boolean; resolutions?: Map<string, Resolution> | undefined };
 
 /** Wait after an edit before uploading, so typing becomes one upload. */
 const CLOUD_EDIT_DELAY = 2500;
@@ -362,10 +367,16 @@ class AppState {
 	#onTab(message: TabMessage) {
 		if (message.vault !== this.activeId) return;
 		if (message.type === 'claim' && !this.follower) {
+			// Hand over: what's been typed is saved first, and the other tab told once it is.
+			saveDrafts();
 			this.follower = true;
 			this.tabRefused = 0;
 			panes.stopEditing();
 			if (this.#cloudTimer) clearTimeout(this.#cloudTimer);
+			void this.flush().then(() => {
+				if (this.follower && this.workspace) this.workspace.passive = true;
+				this.#tabs?.released(message.vault);
+			});
 		}
 		// Reload a moment after the last change (and at least every two seconds while
 		// they keep coming), so a burst of saves is read once.
@@ -381,10 +392,15 @@ class AppState {
 		}
 	}
 
-	/** Read the open vault again from this browser's storage (what the editing tab saved). */
+	/** Read the open vault again from this browser's storage (what the other tab saved). */
 	async #reloadFromStorage(options: { claim?: boolean } = {}) {
 		const id = this.activeId;
 		if (!id) return;
+		// The editing tab may itself be told of a change (a sync the other tab was still
+		// finishing): save first, and start over if there's more typing before it's read.
+		if (!this.follower) await this.flush();
+		const edits = this.#edits;
+		const stale = () => this.activeId !== id || this.#edits !== edits;
 		const { db } = await import('$lib/store/db');
 		const record = await db().vaults.get(id);
 		if (!record || this.activeId !== id) return;
@@ -403,17 +419,17 @@ class AppState {
 		} else {
 			const { Workspace } = await import('$lib/git/workspace');
 			ws = Workspace.open(record);
-			ws.passive = !options.claim;
+			ws.passive = this.follower && !options.claim;
 		}
-		await this.#activate(ws, { quiet: true, claim: !!options.claim });
+		const done = await this.#activate(ws, { quiet: true, claim: !!options.claim, stale });
+		if (!done && this.activeId === id) await this.#reloadFromStorage(options);
 	}
 
 	/** "Edit here": take the vault over from the other tab, reading its latest first. */
 	async editHere() {
 		if (!this.follower || !this.activeId) return;
-		// Claim first, so the other tab stops writing; then read what it saved.
-		this.#tabs?.claim(this.activeId);
-		this.follower = false;
+		// Claim first, so the other tab saves what it has and stops writing; then read that.
+		await this.#tabs?.claim(this.activeId);
 		await this.#reloadFromStorage({ claim: true });
 	}
 	/** Where the editor should put the cursor when it next opens (a heading's offset). */
@@ -477,6 +493,13 @@ class AppState {
 		return this.activeId === DEMO_ID;
 	}
 
+	/** The person's vault is loaded (or the demo, if that's all there is). */
+	get opened(): boolean {
+		if (!this.ready) return false;
+		if (this.demo) return this.vaults.every((v) => v.id === DEMO_ID);
+		return this.#ws?.record.id === this.activeId;
+	}
+
 	get search() {
 		return this.#search;
 	}
@@ -518,9 +541,12 @@ class AppState {
 
 	/** Save the vault's TODO keywords (and chip colours) and re-index with them. */
 	async saveKeywords(keywords: KeywordConfig, tones: Record<string, KeywordTone>) {
+		if (!this.#ws && this.#demoReady) await this.#demoReady;
 		const ws = this.#ws;
+		if (!this.#leading()) return;
 		const snapshot = JSON.parse(JSON.stringify(keywords)) as KeywordConfig;
 		if (ws) {
+			await this.flush();
 			await ws.updateRecord({ keywords: snapshot, keywordTones: { ...tones } });
 			await ws.clearCache();
 			this.vaults = this.vaults.map((v) => (v.id === ws.record.id ? { ...ws.record } : v));
@@ -529,6 +555,7 @@ class AppState {
 		this.vault = Vault.fromSources(sources, snapshot);
 		this.#trees.clear();
 		this.rev += 1;
+		this.#announce();
 	}
 
 	/**
@@ -661,11 +688,12 @@ class AppState {
 	 */
 	async openDemo(options: { quiet?: boolean } = {}) {
 		try {
+			await this.flush();
 			const { Workspace } = await import('$lib/git/workspace');
-			let existing = this.vaults.find((v) => v.id === DEMO_ID);
+			let existing = await this.#storedRecord(DEMO_ID);
 			// Dated for another day and never touched: make it afresh, dated for today.
 			if (existing && existing.demoDay !== demoDay) {
-				const old = Workspace.open($state.snapshot(existing) as VaultRecord);
+				const old = Workspace.open(existing);
 				const untouched = (await old.repo.log(2)).length <= 1 && (await old.status()).length === 0;
 				if (untouched) {
 					await this.removeVault(DEMO_ID, false);
@@ -673,22 +701,29 @@ class AppState {
 				}
 			}
 			const ws = existing
-				? Workspace.open($state.snapshot(existing) as VaultRecord)
+				? Workspace.open(existing)
 				: await Workspace.createLocal(demoRecord(), demoSources, 'Demo vault');
-			if (!existing) this.vaults = [...this.vaults, ws.record];
+			if (!this.vaults.some((v) => v.id === DEMO_ID)) this.vaults = [...this.vaults, ws.record];
 			await this.#activate(ws, options);
 		} catch (e) {
 			// No IndexedDB (e.g. some private windows): the demo still works in memory.
 			console.warn('Demo vault falling back to memory:', e);
-			this.workspace = null;
-			this.activeId = DEMO_ID;
-			this.layout = DEFAULT_LAYOUT;
-			this.vault = Vault.fromSources(demoSources, DEMO_KEYWORDS);
-			this.rev += 1;
+			this.#showDemo();
 		} finally {
 			this.loading = null;
 		}
 		writeLocal(ACTIVE_KEY, DEMO_ID);
+	}
+
+	/**
+	 * A vault's record as stored now. The copy in `vaults` is as it was when last
+	 * listed: opening from it would forget edits made since (uncommitted, not uploaded).
+	 */
+	async #storedRecord(id: string): Promise<VaultRecord | undefined> {
+		const { db } = await import('$lib/store/db');
+		const record = await db().vaults.get(id);
+		if (record) this.vaults = this.vaults.map((v) => (v.id === id ? record : v));
+		return record;
 	}
 
 	/** Put the in-memory demo on screen (the last vault is gone). */
@@ -749,24 +784,25 @@ class AppState {
 
 	async openVault(id: string) {
 		if (id === DEMO_ID) return this.openDemo();
-		const record = this.vaults.find((v) => v.id === id);
-		if (!record) return;
+		if (!this.vaults.some((v) => v.id === id)) return;
 		this.loadError = null;
 		this.folderAccess = null;
 		this.loading = { phase: 'Opening vault', ratio: null };
 		try {
+			await this.flush();
+			const record = await this.#storedRecord(id);
+			if (!record) throw new Error('This vault is no longer in this browser.');
 			if (record.kind === 'cloud') {
 				const [{ CloudWorkspace }, { CLOUD_CONFIG }] = await Promise.all([
 					import('$lib/sync/workspace'),
 					import('./config'),
 				]);
-				const ws = CloudWorkspace.open($state.snapshot(record) as VaultRecord, CLOUD_CONFIG);
-				await this.#activate(ws);
+				await this.#activate(CloudWorkspace.open(record, CLOUD_CONFIG));
 				return;
 			}
 			if (record.kind === 'folder') {
 				const { FolderWorkspace } = await import('$lib/vault/folder');
-				const ws = await FolderWorkspace.open($state.snapshot(record) as VaultRecord);
+				const ws = await FolderWorkspace.open(record);
 				if ((await ws.permission()) !== 'granted') {
 					// Browsers only re-grant folder access from a click.
 					this.folderAccess = { id, name: record.name };
@@ -776,7 +812,7 @@ class AppState {
 				return;
 			}
 			const { Workspace } = await import('$lib/git/workspace');
-			await this.#activate(Workspace.open($state.snapshot(record) as VaultRecord));
+			await this.#activate(Workspace.open(record));
 		} catch (e) {
 			this.loadError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -828,10 +864,10 @@ class AppState {
 	/** Ask again for access to a folder vault (call from a click). */
 	async grantFolder() {
 		const pending = this.folderAccess;
-		const record = pending && this.vaults.find((v) => v.id === pending.id);
+		const record = pending && (await this.#storedRecord(pending.id));
 		if (!record) return;
 		const { FolderWorkspace } = await import('$lib/vault/folder');
-		const ws = await FolderWorkspace.open($state.snapshot(record) as VaultRecord);
+		const ws = await FolderWorkspace.open(record);
 		if (!(await ws.requestAccess())) return;
 		this.folderAccess = null;
 		this.loading = { phase: 'Opening folder', ratio: null };
@@ -880,28 +916,50 @@ class AppState {
 		}
 	}
 
-	/** Pick up edits made to a folder vault outside the app (on returning to the tab). */
-	async refreshFolder() {
+	/** Pick up edits made to a folder vault outside the app (on returning to it). */
+	refreshFolder(): Promise<void> {
+		// Coming back is announced more than once (visible, focus): one look will do.
+		this.#folderCheck ??= this.#refreshFolder().finally(() => (this.#folderCheck = null));
+		return this.#folderCheck;
+	}
+	#folderCheck: Promise<void> | null = null;
+
+	async #refreshFolder() {
 		const ws = this.folder;
 		if (!ws || (await ws.permission()) !== 'granted') return;
 		await this.flush();
-		const files = await ws.load();
-		const seen = new Set(files.map((f) => f.path));
-		const changes: { path: string; source: string | null }[] = files
-			.filter((f) => this.vault.file(f.path)?.source !== f.source)
-			.map((f) => ({ path: f.path, source: f.source }));
-		for (const path of this.vault.files.keys())
-			if (!seen.has(path)) changes.push({ path, source: null });
-		if (changes.length) {
-			this.vault.apply(changes);
+		this.#takeOutside(ws, await ws.outside());
+	}
+
+	/**
+	 * Show changes found on disk. A note edited here since then isn't touched:
+	 * saving it merges the two (see FolderWorkspace).
+	 */
+	#takeOutside(ws: FolderWorkspace, changes: OutsideChange[]) {
+		if (this.folder !== ws) return;
+		const taken = changes.filter((c) => (this.vault.file(c.path)?.source ?? null) === c.was);
+		for (const c of taken) ws.accept(c);
+		const shown = taken.filter((c) => inVault(this.layout, c.path));
+		if (shown.length) {
+			this.vault.apply(shown);
 			this.rev += 1;
 		}
+		const both = changes.find((c) => c.copy);
+		if (both)
+			this.sync = {
+				kind: 'error',
+				message: `${both.path} was changed outside Mycelium in the same place you edited it. Your version is saved; the other one is next to it, as ${both.copy!.split('/').pop()}.`,
+			};
 	}
 
 	async #activate(
 		ws: Workspace | FolderWorkspace | CloudWorkspace,
-		options: { quiet?: boolean; claim?: boolean } = {},
-	) {
+		options: { quiet?: boolean; claim?: boolean; stale?: () => boolean } = {},
+	): Promise<boolean> {
+		// Opening a vault (not just reading it again for another tab) makes this the
+		// tab that edits it.
+		const claim = options.claim !== false;
+		const handover = claim ? this.#tabs?.claim(ws.record.id) : undefined;
 		// Vaults saved with the public test proxy move to this site's own worker, so
 		// their tokens no longer pass through a third party.
 		if (ws.kind === 'git') {
@@ -915,15 +973,22 @@ class AppState {
 		const files = await ws.load((p) => {
 			if (!options.quiet) this.loading = p;
 		});
+		if (options.stale?.()) return false;
 		this.#dropUrls();
 		this.workspace = ws.kind === 'git' ? ws : null;
 		this.folder = ws.kind === 'folder' ? ws : null;
 		this.cloud = ws.kind === 'cloud' ? ws : null;
+		if (ws.kind === 'folder') ws.onOutside = (change) => this.#takeOutside(ws, [change]);
 		this.cloudSync = {
 			state: 'idle',
 			pending: ws.kind === 'cloud' ? ws.pending.length : 0,
 			lastSync: ws.record.lastSync,
 		};
+		if (this.activeId !== ws.record.id) {
+			this.#cloudHold = 0;
+			this.#unsaved.clear();
+			this.#restored = '';
+		}
 		this.activeId = ws.record.id;
 		this.layout = ws.record.layout;
 		this.vault = Vault.fromIndexed(files, ws.record.keywords);
@@ -932,14 +997,19 @@ class AppState {
 		this.sync = { kind: 'idle' };
 		writeLocal(ACTIVE_KEY, ws.record.id);
 		this.rev += 1;
-		// Opening a vault (not just reading it again for another tab) makes this the
-		// tab that edits it.
-		if (options.claim !== false) {
+		if (claim) {
 			this.follower = false;
-			this.#tabs?.claim(ws.record.id);
+			// Again, for a tab that opened it at the same time and didn't have it yet.
+			void this.#tabs?.claim(ws.record.id);
+			await this.#restoreUnsaved(ws);
 		}
+		// A tab that had this vault was still saving: read what it wrote.
+		void handover?.then((late) => {
+			if (late && this.activeId === ws.record.id && !this.follower) void this.#reloadFromStorage();
+		});
 		await this.refreshGit();
 		if (ws.kind === 'cloud' && !this.follower) this.#queueCloudSync(0);
+		return true;
 	}
 
 	async updateVault(patch: Partial<VaultRecord>) {
@@ -948,6 +1018,7 @@ class AppState {
 		if (!this.#ws && this.#demoReady) await this.#demoReady;
 		const ws = this.#ws;
 		if (!ws || !this.#leading()) return;
+		await this.flush();
 		await ws.updateRecord(patch);
 		this.vaults = this.vaults.map((v) => (v.id === ws.record.id ? { ...ws.record } : v));
 		if (patch.keywords) await ws.clearCache();
@@ -965,6 +1036,7 @@ class AppState {
 	async removeVault(id: string, reopen = true) {
 		const record = this.vaults.find((v) => v.id === id);
 		if (!record) return;
+		if (this.activeId === id) await this.flush();
 		if (record.kind === 'cloud') {
 			const { CloudWorkspace } = await import('$lib/sync/workspace');
 			const ws =
@@ -1014,9 +1086,11 @@ class AppState {
 		path: string,
 		text: string | null,
 		message: string,
-		options: { inVault?: boolean } = {},
+		options: { inVault?: boolean; was?: string | null } = {},
 	): boolean {
-		if (!this.#leading()) return false;
+		if (!this.#leading() || this.#notUtf8(path)) return false;
+		const was = this.vault.file(path)?.source ?? options.was ?? null;
+		const saved = this.#unsaved.add(path, was, text, options.inVault);
 		// Files beside the notes (archives) are saved but not indexed as notes.
 		const [file] = options.inVault === false ? [] : this.vault.apply([{ path, source: text }]);
 		this.#edits += 1;
@@ -1030,6 +1104,7 @@ class AppState {
 					.then(() => ready)
 					.then(async () => {
 						await this.workspace?.save([{ path, source: text, ...(file ? { file } : {}) }]);
+						saved();
 						this.#scheduleStatus();
 					})
 					.catch(() => undefined);
@@ -1038,6 +1113,9 @@ class AppState {
 		this.#saving = this.#saving
 			.then(async () => {
 				await ws.save([{ path, source: text, ...(file ? { file } : {}) }]);
+				// The git storage writes its list of files a little after the files.
+				if (ws.kind === 'git') setTimeout(saved, 1500);
+				else saved();
 				if (ws.kind === 'git' && ws.record.autoCommit) await ws.commit([path], message);
 				this.#announce();
 				if (ws.kind === 'cloud') {
@@ -1164,6 +1242,44 @@ class AppState {
 	flush(): Promise<void> {
 		saveDrafts();
 		return this.#saving;
+	}
+
+	#unsaved = new Unsaved();
+	/** The vault whose note of unsaved edits has been put back, so it can go once all is saved. */
+	#restored = '';
+
+	/** The page is hidden or closing: save, noting first what a closing page has no time for. */
+	async leave() {
+		const vault = this.activeId;
+		saveDrafts();
+		this.#unsaved.note(vault);
+		const edits = this.#edits;
+		await this.flush();
+		await this.workspace?.repo.flush();
+		// Another tab's note, or one not put back yet, stays.
+		if (this.activeId !== vault || this.follower || this.#restored !== vault) return;
+		if (this.#edits === edits && this.sync.kind !== 'error') this.#unsaved.clear();
+		if (!this.#unsaved.size) forgetNoted(vault);
+	}
+
+	/** Put back what was typed as the page closed, if it wasn't saved in time. */
+	async #restoreUnsaved(ws: Workspace | FolderWorkspace | CloudWorkspace) {
+		const vault = ws.record.id;
+		const noted = notedEdits(vault);
+		for (const edit of noted) {
+			const stored = edit.inVault ? null : await ws.readText(edit.path).catch(() => undefined);
+			if (this.activeId !== vault || this.follower) return;
+			if (stored === undefined) continue; // can't be read: never written over
+			const now = this.vault.file(edit.path)?.source ?? stored;
+			const text = putBack(edit, now);
+			if (text !== null)
+				this.#write(edit.path, text, `Edit ${this.#title(edit.path)}`, {
+					inVault: edit.inVault,
+					was: now,
+				});
+		}
+		this.#restored = vault;
+		if (noted.length) await this.leave();
 	}
 
 	/** Replace a file's text (the source editor; it sends only what changed). */
@@ -1680,7 +1796,7 @@ class AppState {
 		const message = `Archive ${h?.title.value ?? 'heading'}`;
 		if (r.archivePath && r.archiveText !== null) {
 			const inVault = /\.org$/i.test(r.archivePath);
-			if (!this.#write(r.archivePath, r.archiveText, message, { inVault }))
+			if (!this.#write(r.archivePath, r.archiveText, message, { inVault, was: stored }))
 				return { error: 'Another tab is editing this vault.' };
 		}
 		this.#write(path, applyChanges(file.source, r.source), message);
@@ -2361,6 +2477,13 @@ class AppState {
 		return this.vault.file(path)?.index.title ?? path;
 	}
 
+	/** Is this a file that can only be shown? Then say so (see `NotUtf8`). */
+	#notUtf8(path: string): boolean {
+		if (!this.#ws?.unreadable.has(path)) return false;
+		this.sync = { kind: 'error', message: new NotUtf8(path).message };
+		return true;
+	}
+
 	// ------------------------------------------------------------------ git
 
 	#scheduleStatus() {
@@ -2456,23 +2579,38 @@ class AppState {
 
 	/** Renew a signed-in vault's access token shortly before it expires. */
 	async #freshCredentials(ws: Workspace) {
-		const creds = ws.record.credentials;
 		const provider = ws.record.provider;
-		const { needsRefresh, refreshCredentials } = await import('$lib/auth/oauth');
-		if (provider === 'other' || !needsRefresh(creds)) return;
+		const { needsRefresh, refreshCredentials, SignInUnreachable } = await import('$lib/auth/oauth');
+		if (provider === 'other' || !needsRefresh(ws.record.credentials)) return;
 		const { OAUTH_CONFIG, OAUTH_REDIRECT } = await import('./config');
+		const { db } = await import('$lib/store/db');
 		try {
-			const next = await refreshCredentials(provider, creds!, OAUTH_CONFIG, OAUTH_REDIRECT());
-			await ws.updateRecord({ credentials: next });
-		} catch {
+			// Vaults opened from one sign-in share its refresh token, which may work only
+			// once (GitHub): renew it once, for all of them.
+			await exclusive('sign-in', async () => {
+				const creds = (await db().vaults.get(ws.record.id))?.credentials ?? ws.record.credentials!;
+				const old = creds.oauth?.refreshToken;
+				const next = needsRefresh(creds)
+					? await refreshCredentials(provider, creds, OAUTH_CONFIG, OAUTH_REDIRECT())
+					: creds;
+				ws.record.credentials = next;
+				if (next === creds) return;
+				const shares = (v: VaultRecord) =>
+					v.provider === provider && !!old && v.credentials?.oauth?.refreshToken === old;
+				await db().vaults.filter(shares).modify({ credentials: next });
+				this.vaults = this.vaults.map((v) => (shares(v) ? { ...v, credentials: next } : v));
+			});
+		} catch (e) {
+			if (e instanceof SignInUnreachable) throw e;
 			throw new Error('Your sign-in has expired. Sign in again from Vaults to keep syncing.');
 		}
 	}
 
 	/** Fetch, then fast-forward or merge. Conflicts open the resolver; uncommitted files are never overwritten. */
-	async pull(resolutions?: Map<string, string>) {
+	async pull(resolutions?: Map<string, Resolution>) {
 		if (this.cloud) return this.syncCloud({ resolutions });
 		await this.#run('Pulling', async (ws) => {
+			const before = new Map([...this.vault.files].map(([p, f]) => [p, f.source]));
 			const result = await ws.pull(
 				resolutions,
 				(p) => (this.sync = { kind: 'busy', phase: p.phase }),
@@ -2498,16 +2636,6 @@ class AppState {
 					return;
 				case 'pulled':
 				case 'merged': {
-					const files = this.vault.apply(result.changes);
-					await ws.cache(
-						result.changes.map((c) => ({
-							...c,
-							...(files.find((f) => f.path === c.path)
-								? { file: files.find((f) => f.path === c.path)! }
-								: {}),
-						})),
-					);
-					this.rev += 1;
 					const n = result.changes.length;
 					this.sync = {
 						kind: 'done',
@@ -2516,6 +2644,34 @@ class AppState {
 								? `Merged ${n} ${n === 1 ? 'file' : 'files'} — push when ready`
 								: `Pulled ${n} ${n === 1 ? 'file' : 'files'}`,
 					};
+					const text = (path: string) => this.vault.file(path)?.source ?? null;
+					const was = (path: string) => before.get(path) ?? null;
+					const typed = result.changes.filter(
+						({ path, source }) => text(path) !== was(path) && text(path) !== source,
+					);
+					const files = this.vault.apply(result.changes.filter((c) => !typed.includes(c)));
+					this.rev += 1;
+					for (const { path, source } of typed) {
+						// Edited here while files were being replaced: that edit is saved over
+						// what came in, so put the two together.
+						const now = text(path);
+						if (now === null || source === null) continue;
+						const merged = mergeText(was(path) ?? '', now, source);
+						this.#write(path, merged.text, 'Merge with pulled changes');
+						if (!merged.clean)
+							this.sync = {
+								kind: 'error',
+								message: `You were editing ${path} where a pulled commit changed it. Your text is kept, uncommitted; see Changes for what differs.`,
+							};
+					}
+					await ws.cache(
+						result.changes
+							.filter((c) => !typed.includes(c))
+							.map((c) => {
+								const file = files.find((f) => f.path === c.path);
+								return { ...c, ...(file ? { file } : {}) };
+							}),
+					);
 					return;
 				}
 				default:
@@ -2574,6 +2730,8 @@ class AppState {
 	/** Sync the cloud vault soon (edits are batched; `0`: now). */
 	#queueCloudSync(delay: number) {
 		if (this.#cloudTimer) clearTimeout(this.#cloudTimer);
+		// Not before the service said to try again.
+		delay = Math.max(delay, this.#cloudHold - Date.now());
 		// The tab editing the vault syncs it; the others just follow.
 		if (this.follower) return;
 		this.#cloudTimer = setTimeout(() => {
@@ -2582,7 +2740,10 @@ class AppState {
 		}, delay);
 	}
 
-	#cloudRun: Promise<void> | null = null;
+	/** The sync running now, and for which vault. */
+	#cloudRun: { ws: CloudWorkspace; done: Promise<void> } | null = null;
+	/** The service asked us to wait until then. */
+	#cloudHold = 0;
 	/** Checks in a row that found nothing new (or failed): the pace slows while quiet. */
 	#cloudQuiet = 0;
 	/** When the last check started (successful or not). */
@@ -2601,25 +2762,32 @@ class AppState {
 			if (!options.auto) this.#leading();
 			return;
 		}
-		if (this.#cloudRun) {
+		// One left over from the vault that was open before is no concern of this one.
+		if (this.#cloudRun?.ws === ws) {
+			const { done } = this.#cloudRun;
 			// One at a time; an edit or a click during a sync runs another after it.
 			if (!options.auto || ws.pending.length) {
-				await this.#cloudRun;
+				await done;
 				return this.syncCloud(options);
 			}
-			return this.#cloudRun;
+			return done;
 		}
+		if (options.auto && this.#cloudHold > Date.now()) return this.#queueCloudSync(0);
 		// An automatic sync never reopens a conflict someone is looking at.
 		if (options.auto && this.sync.kind === 'conflict') return;
 		if (options.auto && typeof navigator !== 'undefined' && navigator.onLine === false) {
 			this.cloudSync = { ...this.cloudSync, state: 'offline' };
 			return;
 		}
-		this.#cloudRun = this.#syncCloud(ws, options).finally(() => {
-			this.#cloudRun = null;
-			this.#announce();
-		});
-		return this.#cloudRun;
+		const run = {
+			ws,
+			done: this.#syncCloud(ws, options).finally(() => {
+				if (this.#cloudRun === run) this.#cloudRun = null;
+				this.#tabs?.changed(ws.record.id);
+			}),
+		};
+		this.#cloudRun = run;
+		return run.done;
 	}
 
 	async #syncCloud(ws: CloudWorkspace, options: CloudSyncOptions) {
@@ -2627,17 +2795,21 @@ class AppState {
 		this.#cloudLastCheck = Date.now();
 		const name = ws.service.name;
 		if (!options.auto) this.sync = { kind: 'busy', phase: `Syncing with ${name}` };
-		// What's on screen now, to merge with anything typed while the sync runs.
-		const before = new Map([...this.vault.files].map(([p, f]) => [p, f.source]));
-		const edits = this.#edits;
+		/** Files a sync can't settle by itself: no use trying again straight away. */
+		let stuck = new Set<string>();
 		try {
 			await this.flush();
 			const outcome = await ws.sync(options.resolutions, (p) => {
-				if (!options.auto) this.sync = { kind: 'busy', phase: p.phase };
+				if (!options.auto && this.cloud === ws) this.sync = { kind: 'busy', phase: p.phase };
 			});
+			// Another vault is open now. (The same one opened again takes in what changed.)
+			if (this.cloud?.record.id !== ws.record.id) return;
+			await this.#applyCloud(this.cloud, outcome.changes);
+			for (const path of outcome.attachments) this.#dropUrls(path);
+			if (outcome.attachments.length) this.rev += 1;
 			if (this.cloud !== ws) return;
-			await this.flush();
-			await this.#applyCloud(ws, outcome.changes, before, edits !== this.#edits);
+			if (outcome.stopped) throw outcome.stopped.error;
+			stuck = new Set([...outcome.conflicts, ...outcome.failed].map((f) => f.path));
 			const busy = outcome.pulled + outcome.pushed + outcome.changes.length > 0;
 			this.#cloudQuiet = busy || !options.auto ? 0 : this.#cloudQuiet + 1;
 			this.cloudSync = {
@@ -2647,6 +2819,13 @@ class AppState {
 			};
 			this.vaults = this.vaults.map((v) => (v.id === ws.record.id ? { ...ws.record } : v));
 			this.cloudSync.conflicts = outcome.conflicts.length;
+			const failed = outcome.failed[0];
+			if (failed) {
+				const more = outcome.failed.length - 1;
+				const reason = failed.message.replace(`${name}: `, '').replace(`${failed.path} `, 'It ');
+				this.cloudSync.state = 'error';
+				this.cloudSync.message = `Couldn’t sync ${failed.path}${more ? ` and ${more} more` : ''}: ${reason} Everything else is up to date.`;
+			}
 			if (outcome.conflicts.length) {
 				// Automatic syncs don't reopen conflicts someone chose to decide later.
 				const key = outcome.conflicts
@@ -2660,7 +2839,10 @@ class AppState {
 				return;
 			}
 			this.#shownConflicts = '';
-			if (!options.auto) {
+			if (failed) {
+				if (!options.auto)
+					this.sync = { kind: 'error', message: `${name}: ${this.cloudSync.message}` };
+			} else if (!options.auto) {
 				const parts = [
 					outcome.pulled && `${outcome.pulled} in`,
 					outcome.pushed && `${outcome.pushed} out`,
@@ -2672,8 +2854,14 @@ class AppState {
 			} else if (this.sync.kind === 'error' && this.sync.message.startsWith(`${name}:`))
 				this.sync = { kind: 'idle' };
 		} catch (e) {
+			// Some other vault is open now: nothing to say about it here.
+			if (this.cloud !== ws) return;
 			// Unreachable or failing: back off like a quiet spell.
 			this.#cloudQuiet += 1;
+			if (e instanceof RemoteError && e.retryAfter) {
+				this.#cloudHold = Date.now() + e.retryAfter;
+				this.#queueCloudSync(0);
+			}
 			const offline =
 				typeof navigator !== 'undefined' && navigator.onLine === false
 					? true
@@ -2693,36 +2881,35 @@ class AppState {
 						: `${name}: ${describeCloudError(e, name)}`,
 				};
 		} finally {
-			if (this.sync.kind === 'busy') this.sync = { kind: 'idle' };
-			// Edits made while syncing go up next.
-			if (this.cloud === ws && ws.pending.length && this.cloudSync.state === 'idle')
-				this.#queueCloudSync(CLOUD_EDIT_DELAY);
+			if (this.cloud === ws) {
+				if (this.sync.kind === 'busy') this.sync = { kind: 'idle' };
+				// Edits made while syncing go up next.
+				if (this.cloudSync.state === 'idle' && ws.pending.some((p) => !stuck.has(p)))
+					this.#queueCloudSync(CLOUD_EDIT_DELAY);
+			}
 		}
 	}
 
 	/** Bring synced files into the open vault, merging with anything typed meanwhile. */
-	async #applyCloud(
-		ws: CloudWorkspace,
-		changes: { path: string; source: string | null }[],
-		before: Map<string, string>,
-		edited: boolean,
-	) {
-		const latest = new Map<string, string | null>();
-		for (const c of changes) latest.set(c.path, c.source);
+	async #applyCloud(ws: CloudWorkspace, changes: CloudChange[]) {
 		const apply: { path: string; source: string | null }[] = [];
-		for (const [path, source] of latest) {
+		for (const { path, source, was, base } of changes) {
 			const now = this.vault.file(path)?.source ?? null;
-			const then = before.get(path) ?? null;
-			if (!edited || now === then) {
-				if (now !== source) apply.push({ path, source });
+			// Archives and files outside the notes folder are synced, but aren't notes.
+			if (now === null && !inVault(this.layout, path)) continue;
+			if (now === source) continue;
+			if (now === was || now === null) {
+				apply.push({ path, source });
+				// Deleted here while it was changed there: the change wins, as it does in a sync.
+				if (now !== was) this.#write(path, source, 'Sync');
 				continue;
 			}
-			// Typed into while syncing: keep both, or keep the typing and merge again next time.
-			if (now === null || source === null || now === source) continue;
-			const { mergeText } = await import('$lib/git/merge');
-			const merged = mergeText(then ?? '', now, source);
+			// Typed into and not saved yet, or deleted there: the edit stays.
+			if (source === null || this.follower) continue;
+			const merged = mergeText(was ?? '', now, source);
 			if (merged.clean) this.#write(path, merged.text, 'Sync');
-			else void ws.rebase(path, then ?? '');
+			// They overlap: the next sync merges both against what they started from.
+			else await ws.rebase(path, base);
 		}
 		if (apply.length) {
 			this.vault.apply(apply);

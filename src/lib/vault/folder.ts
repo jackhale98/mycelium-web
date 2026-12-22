@@ -1,9 +1,16 @@
 /// A vault that is a folder on this computer, opened with the File System
 /// Access API (Chromium-based desktop browsers). Edits are written straight
 /// to the files on disk; there's no git here — commit with your own tools.
+///
+/// Emacs (or a sync tool) may write the same files, so nothing is written
+/// without looking first: what changed there is merged in, and if both changed
+/// the same lines, the version found on disk is kept beside the file.
 
 import { INDEX_VERSION, scanFile } from '$lib/org';
 import { db, fileKey, requestPersistence, type CachedFile, type VaultRecord } from '$lib/store/db';
+import { exclusive } from '$lib/store/lock';
+import { mergeText } from '$lib/git/merge';
+import { decodeText, encodeText, NotUtf8 } from './files';
 import { detectKeywords, detectLayout, inVault } from './layout';
 import type { VaultFile } from './vault';
 import type { LoadProgress } from '$lib/git/workspace';
@@ -40,15 +47,46 @@ export async function pickFolder(): Promise<FileSystemDirectoryHandle | null> {
 	}
 }
 
+/** A file found changed on disk. */
+export interface OutsideChange {
+	path: string;
+	/** What it says now (`null`: deleted). */
+	source: string | null;
+	/** What the app had for it: only a copy that still says this may simply be replaced. */
+	was: string | null;
+	/** Both changed the same lines: where the version found on disk was put. */
+	copy?: string;
+}
+
+/** `2026-12-22-210530`, for the name of a copy. */
+const stamp = (d: Date) =>
+	new Date(d.getTime() - d.getTimezoneOffset() * 60_000)
+		.toISOString()
+		.slice(0, 19)
+		.replace('T', '-')
+		.replace(/:/g, '');
+
 const yieldToUi = () => new Promise((r) => setTimeout(r, 0));
 
 export class FolderWorkspace {
 	readonly kind = 'folder';
 
+	/** Each file as last read from or written to disk: what edits here started from. */
+	#disk = new Map<string, string>();
+	/** Files that aren't UTF-8: shown, but never written. */
+	readonly unreadable = new Set<string>();
+	/** Told when saving found (and merged, or kept) a change made outside the app. */
+	onOutside: ((change: OutsideChange) => void) | null = null;
+
 	private constructor(
 		public record: VaultRecord,
 		readonly root: FileSystemDirectoryHandle,
 	) {}
+
+	/** Saving and looking for changes take turns. */
+	#exclusive<T>(task: () => Promise<T>): Promise<T> {
+		return exclusive(`folder-${this.record.id}`, task);
+	}
 
 	/** Open a saved folder vault. Its handle may need permission again (see `permission`). */
 	static async open(record: VaultRecord): Promise<FolderWorkspace> {
@@ -116,7 +154,37 @@ export class FolderWorkspace {
 	}
 
 	/** Read and index the folder's org files, reusing cached parses for unchanged files. */
-	async load(onProgress?: (p: LoadProgress) => void): Promise<VaultFile[]> {
+	load(onProgress?: (p: LoadProgress) => void): Promise<VaultFile[]> {
+		return this.#exclusive(async () => {
+			const files = await this.#read(onProgress);
+			this.#disk = new Map(files.map((f) => [f.path, f.source]));
+			return files;
+		});
+	}
+
+	/** What changed on disk since it was last read. Pass on what the vault takes to `accept`. */
+	outside(): Promise<OutsideChange[]> {
+		return this.#exclusive(async () => {
+			const now = new Map((await this.#read()).map((f) => [f.path, f.source]));
+			const out: OutsideChange[] = [];
+			for (const [path, source] of now) {
+				const was = this.#disk.get(path) ?? null;
+				if (was !== source) out.push({ path, source, was });
+			}
+			for (const [path, was] of this.#disk)
+				if (!now.has(path) && inVault(this.record.layout, path))
+					out.push({ path, source: null, was });
+			return out;
+		});
+	}
+
+	/** The vault now has what's on disk. (Otherwise, the next save merges it.) */
+	accept({ path, source }: OutsideChange) {
+		if (source === null) this.#disk.delete(path);
+		else this.#disk.set(path, source);
+	}
+
+	async #read(onProgress?: (p: LoadProgress) => void): Promise<VaultFile[]> {
 		onProgress?.({ phase: 'Reading folder', ratio: null });
 		const all = await this.#walk();
 		const paths = [...all.keys()].filter((p) => inVault(this.record.layout, p));
@@ -130,10 +198,15 @@ export class FolderWorkspace {
 			const file = await all.get(path)!.getFile();
 			const oid = `${file.size}:${file.lastModified}`;
 			const hit = cached.get(path);
-			if (hit && hit.oid === oid && hit.indexVersion === INDEX_VERSION)
+			this.unreadable.delete(path);
+			if (hit && hit.oid === oid && hit.indexVersion === INDEX_VERSION) {
 				out.push({ path, source: hit.source, index: hit.index });
-			else {
-				const source = await file.text();
+				// Shown with replacement characters: is that how it's written, or not UTF-8?
+				if (hit.source.includes('\uFFFD') && (await decoded(file)).unreadable)
+					this.unreadable.add(path);
+			} else {
+				const { text: source, unreadable } = await decoded(file);
+				if (unreadable) this.unreadable.add(path);
 				const index = scanFile(path, source, this.record.keywords);
 				out.push({ path, source, index });
 				fresh.push({
@@ -173,18 +246,30 @@ export class FolderWorkspace {
 
 	/** A text file outside the vault's notes (an archive file), or `null`. */
 	async readText(path: string): Promise<string | null> {
-		const bytes = await this.readBytes(path);
-		return bytes ? new TextDecoder().decode(bytes) : null;
+		const file = await this.#file(path);
+		if (!file) return null;
+		const { text, unreadable } = await decoded(file);
+		if (unreadable) this.unreadable.add(path);
+		else this.unreadable.delete(path);
+		this.#disk.set(path, text);
+		return text;
+	}
+
+	/** A file on disk, or `null` if it isn't there. One that can't be read (locked, say) throws. */
+	async #file(path: string): Promise<File | null> {
+		try {
+			const [dir, name] = await this.#dirFor(path, false);
+			return await (await dir.getFileHandle(name)).getFile();
+		} catch (e) {
+			if ((e as DOMException)?.name === 'NotFoundError') return null;
+			throw e;
+		}
 	}
 
 	/** A file's bytes (attachments, images), or `null` if it isn't there. */
 	async readBytes(path: string): Promise<Uint8Array | null> {
-		try {
-			const [dir, name] = await this.#dirFor(path, false);
-			return new Uint8Array(await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer());
-		} catch {
-			return null;
-		}
+		const file = await this.#file(path);
+		return file && new Uint8Array(await file.arrayBuffer());
 	}
 
 	async writeBytes(path: string, bytes: Uint8Array): Promise<void> {
@@ -194,25 +279,48 @@ export class FolderWorkspace {
 		await writable.close();
 	}
 
-	/** Write files to disk (or delete them, for `null`). */
-	async save(changes: { path: string; source: string | null; file?: VaultFile }[]): Promise<void> {
-		for (const c of changes) {
-			if (c.source === null) {
-				try {
-					const [dir, name] = await this.#dirFor(c.path, false);
-					await dir.removeEntry(name);
-				} catch (e) {
-					if ((e as DOMException)?.name !== 'NotFoundError') throw e;
-				}
-				continue;
+	/** Write files to disk (or delete them, for `null`), merging with changes made there. */
+	save(changes: { path: string; source: string | null; file?: VaultFile }[]): Promise<void> {
+		return this.#exclusive(async () => {
+			for (const c of changes) await this.#save(c);
+		});
+	}
+
+	async #save(c: { path: string; source: string | null; file?: VaultFile }): Promise<void> {
+		const { path, source } = c;
+		const file = await this.#file(path);
+		const there = file && (await decoded(file));
+		const was = this.#disk.get(path);
+		// What's there isn't what this edit started from.
+		const changed = there && there.text !== was && there.text !== source;
+		if (source === null) {
+			// Deleted here, edited there: the edit stays.
+			if (changed) return this.onOutside?.({ path, source: there.text, was: null });
+			if (there) {
+				const [dir, name] = await this.#dirFor(path, false);
+				await dir.removeEntry(name);
 			}
-			const [dir, name] = await this.#dirFor(c.path, true);
-			const handle = await dir.getFileHandle(name, { create: true });
-			const writable = await handle.createWritable();
-			await writable.write(c.source);
-			await writable.close();
+			this.#disk.delete(path);
+			return this.cache([c]);
 		}
-		await this.cache(changes);
+		if (there?.unreadable) throw new NotUtf8(path);
+		if (!changed) {
+			await this.writeBytes(path, encodeText(source, there?.bom));
+			this.#disk.set(path, source);
+			return this.cache([c]);
+		}
+		const merged = mergeText(was ?? '', source, there.text);
+		let copy: string | undefined;
+		if (!merged.clean) {
+			// Not named .org: a second note with the same IDs would confuse org-roam.
+			copy = `${path}.changed-${stamp(new Date())}`;
+			await this.writeBytes(copy, new Uint8Array(await file!.arrayBuffer()));
+		}
+		await this.writeBytes(path, encodeText(merged.text, there.bom));
+		// If the vault has moved on from `source` meanwhile, its next save merges again from here.
+		this.#disk.set(path, source);
+		await this.cache([{ path, source: null }]);
+		this.onOutside?.({ path, source: merged.text, was: source, ...(copy ? { copy } : {}) });
 	}
 
 	async cache(changes: { path: string; source: string | null; file?: VaultFile }[]) {
@@ -242,7 +350,7 @@ export class FolderWorkspace {
 
 	async updateRecord(patch: Partial<VaultRecord>) {
 		Object.assign(this.record, patch);
-		await db().vaults.put(this.record);
+		await db().vaults.update(this.record.id, patch);
 	}
 
 	async clearCache(): Promise<void> {
@@ -256,3 +364,5 @@ export class FolderWorkspace {
 		await db().handles.delete(this.record.id);
 	}
 }
+
+const decoded = async (file: File) => decodeText(new Uint8Array(await file.arrayBuffer()));

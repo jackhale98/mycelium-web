@@ -13,12 +13,15 @@ import {
 	RemoteConflict,
 	RemoteError,
 	RemoteNotFound,
+	retryAfter,
 	type RemoteBlobs,
 	type RemoteBrowser,
 	type RemoteEntry,
 	type RemoteFiles,
 	type RemoteListing,
+	type RemoteText,
 } from '$lib/sync/remote';
+import { decodeText, encodeText } from '$lib/vault/files';
 
 export interface WebDavConfig {
 	/** The WebDAV address, e.g. `https://cloud.example.com/remote.php/dav/files/alice/`. */
@@ -90,6 +93,23 @@ export function parseMultistatus(xml: string, basePath: string): DavEntry[] {
 	return out;
 }
 
+/** The whole answer arrived: a cut-off one mustn't look like deleted files. */
+const COMPLETE = /<\/(?:[\w-]+:)?multistatus>\s*$/;
+
+/** Whether the server left something out (a folder it couldn't read, or too many results). */
+function partial(xml: string): boolean {
+	const outside = xml.replace(/<((?:[\w-]+:)?propstat)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '');
+	const statuses = outside.matchAll(/<(?:[\w-]+:)?status(?:\s[^>]*)?>\s*HTTP\/\S+ (\d{3})/g);
+	return [...statuses].some(([, code]) => Number(code) >= 400 && code !== '404');
+}
+
+/** An ETag without what compression on the way does to it: `W/"x"` and `"x-gzip"` are `"x"`. */
+const bare = (etag: string) =>
+	etag.replace(/^W\//, '').replace(/(?:[-;](?:gzip|br|zstd|deflate))+"$/, '"');
+
+const failure = (res: Response) =>
+	new RemoteError(res.status, res.statusText, 'WebDAV', retryAfter(res.headers));
+
 /** Base64 of UTF-8 (passwords may hold any character). */
 function basic(username: string, password: string): string {
 	const bytes = new TextEncoder().encode(`${username}:${password}`);
@@ -148,9 +168,22 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			PROPFIND,
 		);
 		if (res.status === 404) throw new RemoteNotFound(path);
-		if (res.status !== 207 && !res.ok) throw new RemoteError(res.status, res.statusText, 'WebDAV');
+		if (!res.ok) throw failure(res);
 		const xml = await res.text();
-		return { entries: parseMultistatus(xml, decodeURIComponent(this.base.pathname)), xml };
+		const entries = parseMultistatus(xml, decodeURIComponent(this.base.pathname));
+		// Anything but a listing of what was asked for (a login or maintenance page, an
+		// answer cut short) would otherwise look like an empty folder.
+		if (
+			res.status !== 207 ||
+			!COMPLETE.test(xml) ||
+			!entries.some((e) => e.path === path || e.path.startsWith(`${path}/`))
+		)
+			throw new RemoteError(
+				res.status,
+				'The server didn’t answer with a folder listing.',
+				'WebDAV',
+			);
+		return { entries, xml };
 	}
 
 	async #etag(path: string): Promise<string | null> {
@@ -164,6 +197,19 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 	}
 
 	/**
+	 * A file's version after reading or writing it, as listings give it. Servers
+	 * and proxies that compress answers change the ETag they send with them.
+	 */
+	async #version(path: string, res: Response, listed?: string): Promise<string> {
+		const sent = res.headers.get('OC-ETag') ?? res.headers.get('ETag');
+		if (listed && (!sent || bare(sent) === bare(listed))) return listed;
+		if (sent && sent === bare(sent)) return sent;
+		const now = await this.#etag(path);
+		// Changed again since: keep the version that goes with the text.
+		return now && (!sent || bare(now) === bare(sent)) ? now : (sent ?? '');
+	}
+
+	/**
 	 * The whole tree in one request, for servers that allow `Depth: infinity`
 	 * (Nextcloud doesn't by default; Apache, nginx and others may). `null` when
 	 * the server refuses, or answers only one level (some quietly do).
@@ -171,7 +217,9 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 	async #infinity(root: string): Promise<RemoteEntry[] | null> {
 		let found: DavEntry[];
 		try {
-			found = (await this.propfind(root, 'infinity')).entries;
+			const { entries, xml } = await this.propfind(root, 'infinity');
+			if (partial(xml)) return null;
+			found = entries;
 		} catch (e) {
 			if (e instanceof RemoteError && [400, 403, 405, 409, 412, 501, 507].includes(e.status))
 				return null;
@@ -229,6 +277,8 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			const next: string[] = [];
 			await pool(level, 4, async (dir) => {
 				const { entries: found, xml } = await this.propfind(dir, 1);
+				if (partial(xml))
+					throw new RemoteError(207, `The server couldn’t list all of ${dir || '/'}.`, 'WebDAV');
 				if (first) {
 					tree.trusted = trustsFolderEtags(xml);
 					first = false;
@@ -273,16 +323,21 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			}
 		}
 		const { entries, tree } = await this.#walk(root, before);
+		if (entries.length && entries.every((e) => !e.rev))
+			throw new RemoteError(
+				501,
+				'This server doesn’t give file versions (ETags), which syncing needs to notice changes made elsewhere.',
+				'WebDAV',
+			);
 		return { entries, cursor: JSON.stringify({ root, tree }), complete: true };
 	}
 
-	async download(path: string): Promise<{ text: string; rev: string }> {
+	async download(path: string, listed?: string): Promise<RemoteText> {
 		const res = await this.#call('GET', path);
 		if (res.status === 404) throw new RemoteNotFound(path);
-		if (!res.ok) throw new RemoteError(res.status, res.statusText, 'WebDAV');
-		const text = await res.text();
-		const rev = res.headers.get('ETag') ?? (await this.#etag(path)) ?? '';
-		return { text, rev };
+		if (!res.ok) throw failure(res);
+		const text = decodeText(new Uint8Array(await res.arrayBuffer()));
+		return { ...text, rev: await this.#version(path, res, listed) };
 	}
 
 	async #mkcols(path: string) {
@@ -290,19 +345,24 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		for (let i = 1; i <= parts.length; i += 1) {
 			const res = await this.#call('MKCOL', `/${parts.slice(0, i).join('/')}/`);
 			// 405: already there.
-			if (!res.ok && res.status !== 405 && res.status !== 301)
-				throw new RemoteError(res.status, res.statusText, 'WebDAV');
+			if (!res.ok && res.status !== 405 && res.status !== 301) throw failure(res);
 		}
 	}
 
-	async upload(path: string, text: string, rev: string | null): Promise<{ rev: string }> {
+	async upload(
+		path: string,
+		text: string,
+		rev: string | null,
+		bom = false,
+	): Promise<{ rev: string }> {
 		const headers: Record<string, string> = { 'Content-Type': 'text/plain; charset=utf-8' };
 		if (rev && !rev.startsWith('W/')) headers['If-Match'] = rev;
 		else if (rev) {
 			// A weak ETag never satisfies If-Match: compare it just before writing instead.
-			if ((await this.#etag(path)) !== rev) throw new RemoteConflict(path);
+			const now = await this.#etag(path);
+			if (now === null || bare(now) !== bare(rev)) throw new RemoteConflict(path);
 		} else headers['If-None-Match'] = '*';
-		const body = new TextEncoder().encode(text);
+		const body = encodeText(text, bom) as unknown as BodyInit;
 		let res = await this.#call('PUT', path, headers, body);
 		if (res.status === 409) {
 			// The folder doesn't exist yet.
@@ -310,10 +370,8 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			res = await this.#call('PUT', path, headers, body);
 		}
 		if (res.status === 412) throw new RemoteConflict(path);
-		if (!res.ok) throw new RemoteError(res.status, res.statusText, 'WebDAV');
-		const etag =
-			res.headers.get('OC-ETag') ?? res.headers.get('ETag') ?? (await this.#etag(path)) ?? '';
-		return { rev: etag };
+		if (!res.ok) throw failure(res);
+		return { rev: await this.#version(path, res) };
 	}
 
 	async delete(path: string, rev: string | null): Promise<void> {
@@ -322,18 +380,18 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		else if (rev) {
 			const now = await this.#etag(path);
 			if (now === null) return;
-			if (now !== rev) throw new RemoteConflict(path);
+			if (bare(now) !== bare(rev)) throw new RemoteConflict(path);
 		}
 		const res = await this.#call('DELETE', path, headers);
 		if (res.ok || res.status === 404) return;
 		if (res.status === 412) throw new RemoteConflict(path);
-		throw new RemoteError(res.status, res.statusText, 'WebDAV');
+		throw failure(res);
 	}
 
 	async downloadBytes(path: string): Promise<Uint8Array> {
 		const res = await this.#call('GET', path);
 		if (res.status === 404) throw new RemoteNotFound(path);
-		if (!res.ok) throw new RemoteError(res.status, res.statusText, 'WebDAV');
+		if (!res.ok) throw failure(res);
 		return new Uint8Array(await res.arrayBuffer());
 	}
 
@@ -345,7 +403,7 @@ export class WebDav implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			res = await this.#call('PUT', path, headers, bytes as unknown as BodyInit);
 		}
 		if (res.status === 412) throw new RemoteConflict(path);
-		if (!res.ok) throw new RemoteError(res.status, res.statusText, 'WebDAV');
+		if (!res.ok) throw failure(res);
 	}
 
 	async browse(path: string) {

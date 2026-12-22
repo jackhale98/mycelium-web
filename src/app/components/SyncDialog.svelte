@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { takeSide, type Resolution } from '$lib/git/merge';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
 
@@ -10,15 +11,21 @@
 
 	$effect(() => {
 		if (!dialog) return;
-		if (open && !dialog.open) {
-			choices = Object.fromEntries(conflicts.map((c) => [c.path, 'ours']));
-			dialog.showModal();
-		} else if (!open && dialog.open) dialog.close();
+		if (open && !dialog.open) dialog.showModal();
+		else if (!open && dialog.open) dialog.close();
+	});
+	// A choice is for the versions shown: other versions, a new choice.
+	$effect(() => {
+		choices = Object.fromEntries(conflicts.map((c) => [c.path, 'ours']));
 	});
 
 	function resolve() {
-		const resolutions = new Map(
-			conflicts.map((c) => [c.path, choices[c.path] === 'theirs' ? c.theirs : c.ours]),
+		const resolutions = new Map<string, Resolution>(
+			conflicts.map(({ path, hunks, ours, theirs, binary }) => {
+				const side = choices[path] ?? 'ours';
+				const choice = binary ? { pick: side } : { text: takeSide(hunks, side) };
+				return [path, { ...choice, ours, theirs }];
+			}),
 		);
 		void app.pull(resolutions);
 	}
@@ -59,6 +66,9 @@
 						</div>
 					</div>
 				{/each}
+				{#if file.binary}
+					<p class="whole">This isn’t a text file, so one of the two is kept whole.</p>
+				{/if}
 				<div class="segmented" role="radiogroup" aria-label={`Version of ${file.path} to keep`}>
 					<button
 						type="button"
@@ -132,6 +142,11 @@
 		font-family: var(--font-mono);
 		font-size: 0.82rem;
 		font-weight: 600;
+	}
+	.whole {
+		margin: 0 0 0.75rem;
+		color: var(--text-muted);
+		font-size: 0.85rem;
 	}
 	.hunk {
 		display: grid;

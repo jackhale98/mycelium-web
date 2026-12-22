@@ -11,8 +11,10 @@ import git, {
 	type HttpClient,
 	type PromiseFsClient,
 	type ReadCommitResult,
+	type TreeEntry,
 } from 'isomorphic-git';
-import { mergeText, type MergeHunk } from './merge';
+import { decodeText, encodeText, isTextPath, NotUtf8 } from '$lib/vault/files';
+import { applyResolution, mergeText, type MergeHunk, type Resolution } from './merge';
 import { PROVIDERS, type Credentials, type ProviderId } from './providers';
 
 export interface Author {
@@ -43,6 +45,8 @@ export interface FileConflict {
 	ours: string;
 	theirs: string;
 	hunks: MergeHunk[];
+	/** Not a text file: one side has to be taken whole. `ours` and `theirs` are blob ids. */
+	binary?: true;
 }
 
 export type PullResult =
@@ -72,7 +76,6 @@ export interface CommitSummary {
 }
 
 const REMOTE = 'origin';
-const decoder = new TextDecoder();
 
 export class GitRepo {
 	/** Shared object cache: makes repeated reads from packfiles fast. */
@@ -221,24 +224,33 @@ export class GitRepo {
 		return out;
 	}
 
+	async readBlobBytes(oid: string): Promise<Uint8Array> {
+		return (await git.readBlob({ ...this.#local(), oid })).blob;
+	}
+
 	async readBlob(oid: string): Promise<string> {
-		const { blob } = await git.readBlob({ ...this.#local(), oid });
-		return decoder.decode(blob);
+		return decodeText(await this.readBlobBytes(oid)).text;
 	}
 
 	async readFile(path: string): Promise<string> {
 		return (await this.fs.promises.readFile(`${this.dir}/${path}`, { encoding: 'utf8' })) as string;
 	}
 
-	/** Write files into the working tree (autosave). Nothing is staged or committed. */
+	/**
+	 * Write files into the working tree (autosave). Nothing is staged or committed.
+	 * A byte order mark stays; a file that isn't UTF-8 isn't touched (`NotUtf8`).
+	 */
 	async write(changes: FileChange[]): Promise<void> {
 		for (const change of changes) {
 			const full = `${this.dir}/${change.path}`;
 			if (change.content === null) {
 				await this.fs.promises.unlink(full).catch(() => undefined);
 			} else {
+				const bytes = await this.readWorkingBytes(change.path);
+				const now = bytes && decodeText(bytes);
+				if (now?.unreadable) throw new NotUtf8(change.path);
 				await mkdirp(this.fs, full.slice(0, full.lastIndexOf('/')));
-				await this.fs.promises.writeFile(full, change.content, 'utf8');
+				await this.fs.promises.writeFile(full, encodeText(change.content, now?.bom));
 			}
 		}
 		await this.flush();
@@ -263,19 +275,14 @@ export class GitRepo {
 
 	/** The working-tree text of a file, or `null` if it does not exist. */
 	async readWorking(path: string): Promise<string | null> {
-		try {
-			return (await this.fs.promises.readFile(`${this.dir}/${path}`, {
-				encoding: 'utf8',
-			})) as string;
-		} catch {
-			return null;
-		}
+		const bytes = await this.readWorkingBytes(path);
+		return bytes && decodeText(bytes).text;
 	}
 
 	/** Stage exactly these paths (additions, edits and deletions) and commit them. */
 	async commitPaths(paths: readonly string[], message: string): Promise<string> {
 		for (const path of paths) {
-			if ((await this.readWorking(path)) === null)
+			if ((await this.readWorkingBytes(path)) === null)
 				await git.remove({ ...this.#local(), filepath: path });
 			else await git.add({ ...this.#local(), filepath: path });
 		}
@@ -297,7 +304,7 @@ export class GitRepo {
 	async discard(path: string): Promise<void> {
 		const head = await this.files((p) => p === path);
 		if (head.has(path)) {
-			await this.write([{ path, content: await this.readBlob(head.get(path)!) }]);
+			await this.writeBytes(path, await this.readBlobBytes(head.get(path)!));
 		} else {
 			await this.write([{ path, content: null }]);
 		}
@@ -430,16 +437,28 @@ export class GitRepo {
 	 * commit using the org-aware three-way merge. Never overwrites uncommitted
 	 * work: if the remote changed a file listed in `dirty`, nothing happens and
 	 * those paths come back as `blocked`. Conflicts come back per file; call
-	 * again with `resolutions` (path → final text) to complete the merge.
+	 * again with `resolutions` (path → what was chosen) to complete the merge.
 	 */
 	async pull(
 		dirty: ReadonlySet<string> = new Set(),
-		resolutions?: Map<string, string>,
+		resolutions?: Map<string, Resolution>,
 		onProgress?: (p: Progress) => void,
 	): Promise<PullResult> {
 		if (!this.hasRemote()) return { status: 'no-remote' };
+		await this.fetch(onProgress);
+		return this.integrate(dirty, resolutions);
+	}
+
+	/**
+	 * The second half of `pull`, without the network: bring in the remote branch
+	 * as last fetched. Nothing may write to the working tree or commit meanwhile.
+	 */
+	async integrate(
+		dirty: ReadonlySet<string> = new Set(),
+		resolutions?: Map<string, Resolution>,
+	): Promise<PullResult> {
+		if (!this.hasRemote()) return { status: 'no-remote' };
 		try {
-			await this.fetch(onProgress);
 			const branch = await this.branch();
 			const remoteRef = `refs/remotes/${REMOTE}/${branch}`;
 			const local = await this.head().catch(() => null);
@@ -459,10 +478,17 @@ export class GitRepo {
 				await this.#checkout(branch, incoming);
 				return { status: 'pulled', changed: incoming };
 			}
-			const [base] = await git.findMergeBase({ ...this.#local(), oids: [local, remote] });
+			const bases = await git.findMergeBase({ ...this.#local(), oids: [local, remote] });
+			const base = bases[0] as string | undefined;
 			if (base === remote) return { status: 'up-to-date' };
+			if (!base || bases.length > 1)
+				throw new Error(
+					base
+						? 'These branches were merged in both directions before. Merge them with another git client, then pull.'
+						: 'The remote branch has nothing in common with this one. Merge them with another git client.',
+				);
 
-			const incoming = await this.changedPaths(base ?? local, remote);
+			const incoming = await this.changedPaths(base, remote);
 			const blocked = incoming.filter((p) => dirty.has(p));
 			if (blocked.length) return { status: 'blocked', paths: blocked };
 
@@ -478,34 +504,25 @@ export class GitRepo {
 				return { status: 'pulled', changed: incoming };
 			}
 
-			try {
-				await git.merge({
-					...this.#local(),
-					ours: branch,
-					theirs: remoteRef,
-					author: this.#author(),
-					message: `Merge ${REMOTE}/${branch}`,
-					abortOnConflict: true,
-					mergeDriver: ({ contents, path }) => {
-						const resolved = resolutions?.get(path);
-						if (resolved !== undefined) return { cleanMerge: true, mergedText: resolved };
-						const r = mergeText(contents[0] ?? '', contents[1] ?? '', contents[2] ?? '');
-						return { cleanMerge: r.clean, mergedText: r.text };
-					},
-				});
-			} catch (e) {
-				if (e instanceof Errors.MergeConflictError) {
-					const { bothModified, deleteByUs, deleteByTheirs } = e.data;
-					if (deleteByUs.length || deleteByTheirs.length) {
-						return { status: 'unsupported-conflict', paths: [...deleteByUs, ...deleteByTheirs] };
-					}
-					return {
-						status: 'conflict',
-						conflicts: await this.#conflicts(bothModified, base!, local, remote),
-					};
-				}
-				throw e;
-			}
+			const conflicts: FileConflict[] = [];
+			const unsupported: string[] = [];
+			const treeOf = async (oid: string) =>
+				(await git.readCommit({ ...this.#local(), oid })).commit.tree;
+			const [b, o, t] = await Promise.all([base, local, remote].map(treeOf));
+			const tree = await this.#mergeTree('', [b!, o!, t!], {
+				resolutions,
+				conflicts,
+				unsupported,
+			});
+			if (unsupported.length) return { status: 'unsupported-conflict', paths: unsupported };
+			if (conflicts.length) return { status: 'conflict', conflicts };
+			await git.commit({
+				...this.#local(),
+				message: `Merge ${REMOTE}/${branch}`,
+				author: this.#author(),
+				tree: tree ?? (await git.writeTree({ ...this.#local(), tree: [] })),
+				parent: [local, remote],
+			});
 			const changed = await this.changedPaths(local, await this.head());
 			await this.#checkout(branch, changed);
 			return { status: 'merged', changed };
@@ -541,7 +558,7 @@ export class GitRepo {
 
 	/** Pull then push: the one-button path. */
 	async sync(
-		resolutions?: Map<string, string>,
+		resolutions?: Map<string, Resolution>,
 		onProgress?: (p: Progress) => void,
 	): Promise<PullResult | PushResult> {
 		const pulled = await this.pull(new Set(), resolutions, onProgress);
@@ -551,30 +568,87 @@ export class GitRepo {
 		return pulled.status === 'up-to-date' ? pushed : pulled;
 	}
 
-	async #conflicts(
-		paths: string[],
-		base: string,
-		ours: string,
-		theirs: string,
-	): Promise<FileConflict[]> {
-		const read = async (oid: string, path: string) => {
-			try {
-				const { blob } = await git.readBlob({ ...this.#local(), oid, filepath: path });
-				return decoder.decode(blob);
-			} catch {
-				return '';
-			}
-		};
-		return Promise.all(
-			paths.map(async (path) => {
-				const [b, o, t] = await Promise.all([
-					read(base, path),
-					read(ours, path),
-					read(theirs, path),
-				]);
-				return { path, base: b, ours: o, theirs: t, hunks: mergeText(b, o, t).hunks };
+	/**
+	 * Merge three versions of a folder (tree ids: base, ours, theirs). Returns the
+	 * new tree's id, or `null` if nothing is left in it. What can't be merged is
+	 * added to `out`, and the result is then not to be used.
+	 */
+	async #mergeTree(
+		dir: string,
+		trees: [string | null, string | null, string | null],
+		out: {
+			resolutions: Map<string, Resolution> | undefined;
+			conflicts: FileConflict[];
+			unsupported: string[];
+		},
+	): Promise<string | null> {
+		const [base, ours, theirs] = await Promise.all(
+			trees.map(async (oid) => {
+				const { tree } = oid ? await git.readTree({ ...this.#local(), oid }) : { tree: [] };
+				return new Map(tree.map((e) => [e.path, e]));
 			}),
 		);
+		const same = (a?: TreeEntry, b?: TreeEntry) => a?.oid === b?.oid && a?.mode === b?.mode;
+		const merged: TreeEntry[] = [];
+		for (const name of new Set([...ours!.keys(), ...theirs!.keys()])) {
+			const [b, o, t] = [base!.get(name), ours!.get(name), theirs!.get(name)];
+			const path = `${dir}${name}`;
+			if (same(o, t) || same(b, t)) {
+				if (o) merged.push(o);
+			} else if (same(b, o)) {
+				if (t) merged.push(t);
+			} else if ([o, t].every((e) => !e || e.type === 'tree')) {
+				const ids = [b?.type === 'tree' ? b : undefined, o, t].map((e) => e?.oid ?? null);
+				const oid = await this.#mergeTree(`${path}/`, ids as typeof trees, out);
+				if (oid) merged.push({ ...(o ?? t)!, oid });
+			} else if (o?.type === 'blob' && t?.type === 'blob') {
+				const oid = await this.#mergeFile(
+					path,
+					[b?.type === 'blob' ? b.oid : null, o.oid, t.oid],
+					out,
+				);
+				if (oid) merged.push({ ...(b?.mode === o.mode ? t : o), oid });
+			}
+			// Deleted on one side and changed on the other, or a file against a folder.
+			else out.unsupported.push(path);
+		}
+		if (!merged.length) return null;
+		return git.writeTree({ ...this.#local(), tree: merged });
+	}
+
+	/** Merge one file changed on both sides. Returns its new blob id, or `null` for a conflict. */
+	async #mergeFile(
+		path: string,
+		[base, ours, theirs]: [string | null, string, string],
+		out: { resolutions: Map<string, Resolution> | undefined; conflicts: FileConflict[] },
+	): Promise<string | null> {
+		if (ours === theirs || base === theirs) return ours;
+		if (base === ours) return theirs;
+		const choice = out.resolutions?.get(path);
+		const [b, o, t] = await Promise.all(
+			[base, ours, theirs].map(async (oid) => (oid ? this.readBlobBytes(oid) : new Uint8Array())),
+		);
+		const [bt, ot, tt] = [decodeText(b!), decodeText(o!), decodeText(t!)];
+		if (!isTextPath(path) || bt.unreadable || ot.unreadable || tt.unreadable) {
+			if (choice && 'pick' in choice && choice.ours === ours && choice.theirs === theirs)
+				return choice.pick === 'ours' ? ours : theirs;
+			out.conflicts.push({ path, base: '', ours, theirs, hunks: [], binary: true });
+			return null;
+		}
+		const merged = mergeText(bt.text, ot.text, tt.text);
+		const text = merged.clean ? merged.text : applyResolution(choice, ot.text, tt.text);
+		if (text === null) {
+			out.conflicts.push({
+				path,
+				base: bt.text,
+				ours: ot.text,
+				theirs: tt.text,
+				hunks: merged.hunks,
+			});
+			return null;
+		}
+		const blob = encodeText(text, bt.bom === ot.bom ? tt.bom : ot.bom);
+		return git.writeBlob({ ...this.#local(), blob });
 	}
 
 	/** Paths whose content differs between two commits. */

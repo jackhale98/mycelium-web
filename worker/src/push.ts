@@ -43,6 +43,9 @@ export const MAX_REMINDERS = 64;
 const MAX_PAYLOAD = 5462;
 const HORIZON = 8 * 86_400_000;
 const EXPIRY = 14 * 86_400_000;
+/** A reminder an hour late is no use: until then, a failed one is sent again. */
+const TOO_LATE = 3_600_000;
+const SOON = 30_000;
 
 /** Browser push services; any other address is refused (no relaying elsewhere). */
 const PUSH_SERVICES = [
@@ -187,28 +190,58 @@ export class ReminderQueue {
 			await storage.deleteAll();
 			return;
 		}
-		const due = stored.reminders.filter((r) => r.at <= now + 30_000);
-		const later = stored.reminders.filter((r) => r.at > now + 30_000);
-		for (const r of due) {
-			const status = await this.#send(stored.endpoint, r.payload, now);
+		/** Sent, or not worth sending any more. */
+		const done: Queued[] = [];
+		let retryAt = Infinity;
+		for (const r of stored.reminders.filter((x) => x.at <= now + SOON)) {
+			if (now - r.at > TOO_LATE) {
+				done.push(r);
+				continue;
+			}
+			const { status, retryAfter } = await this.#send(stored.endpoint, r.payload, now);
 			// The browser dropped this subscription: nothing more to send to it.
 			if (status === 404 || status === 410) {
 				await storage.deleteAll();
 				return;
 			}
+			// Busy, down or unreachable: try again soon, then less and less often.
+			if (status === 0 || status === 429 || status >= 500) {
+				const wait = Math.min(Math.max(retryAfter, now - r.at, 60_000), TOO_LATE / 4);
+				retryAt = Math.min(retryAt, now + wait);
+			} else done.push(r);
 		}
-		const next: Stored = { ...stored, reminders: later };
+		// While those were on their way the browser may have sent a new list, or asked to
+		// be forgotten: take what's done off what is stored now.
+		const current = await storage.get<Stored>('queue');
+		if (!current) return;
+		const left = [...current.reminders];
+		for (const r of done) {
+			// The same reminder in a new list is sealed anew, so it's known by its time.
+			let i = left.findIndex((x) => x.at === r.at && x.payload === r.payload);
+			if (i < 0) i = left.findIndex((x) => x.at === r.at);
+			if (i >= 0) left.splice(i, 1);
+		}
+		const next: Stored = { ...current, reminders: left };
 		await storage.put('queue', next);
-		await this.#wake(next);
+		await this.#wake(next, retryAt);
 	}
 
-	async #wake(stored: Stored) {
-		await this.state.storage.setAlarm(stored.reminders[0]?.at ?? stored.updated + EXPIRY);
+	/** Sleep until the next reminder, trying ones that failed again at `retryAt`. */
+	async #wake(stored: Stored, retryAt = Infinity) {
+		const waiting = retryAt < Infinity ? Date.now() + SOON : -Infinity;
+		const next = stored.reminders.find((r) => r.at > waiting)?.at ?? Infinity;
+		const at = Math.min(next, retryAt);
+		await this.state.storage.setAlarm(at < Infinity ? at : stored.updated + EXPIRY);
 	}
 
-	async #send(endpoint: string, payload: string, now: number): Promise<number> {
+	/** The push service's answer (`0`: none), and how long it asked to wait. */
+	async #send(
+		endpoint: string,
+		payload: string,
+		now: number,
+	): Promise<{ status: number; retryAfter: number }> {
 		const env = this.env;
-		if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return 0;
+		if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return { status: 0, retryAfter: 0 };
 		try {
 			const res = await fetch(endpoint, {
 				method: 'POST',
@@ -224,15 +257,15 @@ export class ReminderQueue {
 					),
 					'Content-Encoding': 'aes128gcm',
 					'Content-Type': 'application/octet-stream',
-					// A reminder an hour late is no use.
-					TTL: '3600',
+					TTL: String(TOO_LATE / 1000),
 					Urgency: 'high',
 				},
 				body: fromB64url(payload),
 			});
-			return res.status;
+			const seconds = Number(res.headers.get('Retry-After') ?? 0);
+			return { status: res.status, retryAfter: seconds > 0 ? seconds * 1000 : 0 };
 		} catch {
-			return 0;
+			return { status: 0, retryAfter: 0 };
 		}
 	}
 }

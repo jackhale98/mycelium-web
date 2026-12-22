@@ -8,22 +8,31 @@
 /// back as conflicts. Then local edits are uploaded against the base's
 /// revision, so a write that races another device fails instead of
 /// overwriting it, and the next round merges it.
+///
+/// A file that can't be synced (a name the service refuses, say) is reported
+/// and tried again next time; the others go ahead. When the service itself
+/// fails, what was done so far is still returned, so it needn't be done again.
 
 import type { FileConflict } from '$lib/git/repo';
-import { mergeText } from '$lib/git/merge';
+import { applyResolution, mergeText, type Resolution } from '$lib/git/merge';
+import { NotUtf8 } from '$lib/vault/files';
 import {
 	CursorExpired,
 	pool,
 	RemoteConflict,
+	RemoteError,
 	RemoteNotFound,
 	type RemoteEntry,
 	type RemoteFiles,
 	type RemoteListing,
+	type RemoteText,
 } from './remote';
 
 export interface Base {
 	rev: string;
 	source: string;
+	/** Starts with a byte order mark (written back on upload), or isn't UTF-8 (never uploaded). */
+	encoding?: 'bom' | 'other' | undefined;
 }
 
 /** The local side: current texts and the last-synced bases. */
@@ -45,8 +54,15 @@ export interface SyncInput {
 	pending: Iterable<string>;
 	/** Which paths belong to the vault (e.g. `.org` files under the notes folder). */
 	include: (path: string) => boolean;
-	/** Texts chosen in the conflict resolver, by path. */
-	resolutions?: Map<string, string> | undefined;
+	/** What was chosen in the conflict resolver, by path. */
+	resolutions?: Map<string, Resolution> | undefined;
+	/**
+	 * Uploads whose answer never came, kept by the caller from one sync to the
+	 * next: if the service has that text, it's our own edit, not someone else's.
+	 */
+	sent?: Map<string, string> | undefined;
+	/** Give up (the vault was closed or removed): nothing more is sent. */
+	signal?: AbortSignal | undefined;
 	onProgress?: ((phase: string, ratio: number | null) => void) | undefined;
 	/** WebDAV servers usually tell `A.org` and `a.org` apart; Dropbox and OneDrive don't. */
 	caseSensitive?: boolean | undefined;
@@ -63,6 +79,14 @@ export interface SyncResult {
 	conflicts: FileConflict[];
 	pulled: number;
 	pushed: number;
+	/** Files that couldn't be synced, and why. They're tried again next time. */
+	failed: { path: string; message: string }[];
+	/** Whether the service listed everything, not only what changed. */
+	full: boolean;
+	/** Files in that list which sync leaves alone (pictures, attachments). `null`: deleted. */
+	others: { path: string; rev: string | null }[];
+	/** Why the sync stopped early (offline, signed out, too many requests), if it did. */
+	stopped?: { error: unknown };
 }
 
 export async function syncFolder(input: SyncInput): Promise<SyncResult> {
@@ -82,6 +106,9 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 		conflicts: [],
 		pulled: 0,
 		pushed: 0,
+		failed: [],
+		full: false,
+		others: [],
 	};
 	const base = (path: string): Base | null =>
 		out.bases.has(path) ? out.bases.get(path)! : (bases.get(path) ?? null);
@@ -111,36 +138,77 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 		listing.complete = true;
 	}
 	const full = !input.cursor || !!listing.complete;
+	out.full = full;
 
-	const changed: { path: string; entry: RemoteEntry }[] = [];
-	const deleted: string[] = [];
-	const seen = new Set<string>();
+	// The list may mention a file more than once, in order (deleted, then made
+	// again): what counts is how it ended up.
+	const latest = new Map<string, { path: string; entry: RemoteEntry | null }>();
 	for (const entry of listing.entries) {
 		const path = relative(entry);
 		if (path === null || !path) continue;
 		if (entry.tag === 'deleted') {
 			// A deleted folder takes everything under it.
-			const prefix = `${lower(path)}/`;
+			const at = lower(path);
+			const gone = (p: string) => p === at || p.startsWith(`${at}/`);
 			for (const p of bases.keys())
-				if (lower(p) === lower(path) || lower(p).startsWith(prefix)) deleted.push(p);
+				if (gone(lower(p))) latest.set(lower(p), { path: p, entry: null });
+			for (const [key, f] of latest) if (gone(key)) latest.set(key, { path: f.path, entry: null });
+			if (!include(path)) out.others.push({ path, rev: null });
 			continue;
 		}
-		if (entry.tag !== 'file' || !include(path)) continue;
-		seen.add(lower(path));
-		// Our own upload coming back, or nothing new.
-		if (bases.get(path)?.rev === entry.rev) continue;
-		changed.push({ path, entry });
+		if (entry.tag !== 'file') continue;
+		if (include(path)) latest.set(lower(path), { path, entry });
+		else out.others.push({ path, rev: entry.rev ?? '' });
 	}
 	// A full listing shows what exists: anything we had that's gone was deleted.
-	if (full) for (const p of bases.keys()) if (!seen.has(lower(p))) deleted.push(p);
+	if (full)
+		for (const p of bases.keys())
+			if (!latest.has(lower(p))) latest.set(lower(p), { path: p, entry: null });
+
+	const changed: { path: string; entry: RemoteEntry }[] = [];
+	const deleted: string[] = [];
+	for (const { path, entry } of latest.values())
+		if (!entry) {
+			if (bases.has(path)) deleted.push(path);
+		}
+		// Skip our own upload coming back, and anything else we already have.
+		else if (!entry.rev || bases.get(path)?.rev !== entry.rev) changed.push({ path, entry });
+
+	/** A file from the service, or `null` if it isn't there. */
+	const download = (path: string, listed?: string): Promise<RemoteText | null> =>
+		api.download(path, listed).catch((e) => {
+			if (e instanceof RemoteNotFound) return null;
+			throw e;
+		});
+	/** Note why one file failed and carry on, unless the service (or connection) is what failed. */
+	const fail = (path: string, e: unknown) => {
+		if (!(e instanceof NotUtf8) && (!(e instanceof RemoteError) || e.busy)) throw e;
+		out.failed.push({ path, message: e.message });
+	};
+	/** Run a stage. After it stops early, the result says so and later stages are skipped. */
+	const stage = async <T>(items: T[], size: number, task: (item: T) => Promise<void>) => {
+		if (out.stopped) return;
+		try {
+			await pool(items, size, async (item) => {
+				input.signal?.throwIfAborted();
+				await task(item);
+			});
+		} catch (error) {
+			out.stopped = { error };
+		}
+	};
 
 	/**
 	 * Fold the service's version of a file into the local one. Files not edited
 	 * here take theirs; edits on both sides are merged against the base.
 	 */
 	const conflicted = new Set<string>();
-	const reconcile = async (path: string, remote: { text: string; rev: string }) => {
-		const theirs = { rev: remote.rev, source: remote.text };
+	const reconcile = async (path: string, remote: RemoteText) => {
+		const theirs: Base = {
+			rev: remote.rev,
+			source: remote.text,
+			encoding: remote.unreadable ? 'other' : remote.bom ? 'bom' : undefined,
+		};
 		const ours = await local(path);
 		if (!pending.has(path) || ours === null) {
 			// Not edited here, or deleted here and edited there: keep their version.
@@ -150,21 +218,18 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 			out.pulled += 1;
 			return;
 		}
-		const resolved = input.resolutions?.get(path);
+		// Edited here, but what's there can't be merged with without damaging it.
+		if (remote.unreadable) throw new NotUtf8(path);
+		const from = input.sent?.get(path) === remote.text ? remote.text : (base(path)?.source ?? '');
+		const resolved = applyResolution(input.resolutions?.get(path), ours, remote.text);
 		const merged =
-			resolved !== undefined
+			resolved !== null
 				? { clean: true, text: resolved, hunks: [] }
-				: mergeText(base(path)?.source ?? '', ours, remote.text);
+				: mergeText(from, ours, remote.text);
 		if (!merged.clean) {
 			// Stays pending against the old base, so every sync offers it again until resolved.
 			conflicted.add(path);
-			out.conflicts.push({
-				path,
-				base: base(path)?.source ?? '',
-				ours,
-				theirs: remote.text,
-				hunks: merged.hunks,
-			});
+			out.conflicts.push({ path, base: from, ours, theirs: remote.text, hunks: merged.hunks });
 			return;
 		}
 		if (merged.text !== ours) out.writes.push({ path, source: merged.text });
@@ -174,14 +239,19 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 	};
 
 	let done = 0;
-	await pool(changed, 6, async ({ path, entry }) => {
-		const remote = await api.download(entry.path);
+	await stage(changed, 6, async ({ path, entry }) => {
+		try {
+			const remote = await download(entry.path, entry.rev);
+			// If it's gone since it was listed, the next sync hears about it.
+			if (remote) await reconcile(path, { ...remote, rev: remote.rev || entry.rev! });
+		} catch (e) {
+			fail(path, e);
+		}
 		done += 1;
 		if (changed.length > 4) progress('Downloading', done / changed.length);
-		await reconcile(path, { text: remote.text, rev: remote.rev || entry.rev! });
 	});
 
-	for (const path of new Set(deleted)) {
+	for (const path of deleted) {
 		if (pending.has(path)) {
 			// Edited here, deleted there: keep the edit (it uploads as a new file).
 			out.bases.set(path, null);
@@ -193,7 +263,9 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 		}
 		out.bases.set(path, null);
 	}
-	out.cursor = listing.cursor;
+	// If something is still to be fetched, look again from the same place next
+	// time (what did arrive is recognised by its version).
+	if (!out.stopped && !out.failed.length) out.cursor = listing.cursor;
 
 	// ------------------------------------------------------------ push
 	/** Upload (or delete) one file against its base revision. */
@@ -204,37 +276,46 @@ export async function syncFolder(input: SyncInput): Promise<SyncResult> {
 			if (prior) await api.delete(abs(path), prior.rev);
 			out.bases.set(path, null);
 		} else if (!prior || prior.source !== text) {
-			const { rev } = await api.upload(abs(path), text, prior?.rev ?? null);
-			out.bases.set(path, { rev, source: text });
+			if (prior?.encoding === 'other') throw new NotUtf8(path);
+			// Perhaps not UTF-8 either: copies kept before that was noted don't say.
+			if (prior?.source.includes('\uFFFD')) {
+				const there = await download(abs(path));
+				if (there?.unreadable) throw new NotUtf8(path);
+			}
+			input.sent?.set(path, text);
+			const { rev } = await api.upload(
+				abs(path),
+				text,
+				prior?.rev ?? null,
+				prior?.encoding === 'bom',
+			);
+			input.sent?.delete(path);
+			out.bases.set(path, { rev, source: text, encoding: prior?.encoding });
 		}
 		pending.delete(path);
 		out.pushed += 1;
 	};
-	const uploads = [...pending].filter((p) => !conflicted.has(p));
+	const uploads = [...pending].filter(
+		(p) => !conflicted.has(p) && !out.failed.some((f) => f.path === p),
+	);
 	done = 0;
-	await pool(uploads, 4, async (path) => {
+	await stage(uploads, 4, async (path) => {
 		try {
-			await push(path);
-		} catch (e) {
-			if (!(e instanceof RemoteConflict)) throw e;
-			// The service has a newer version than our base (another device, or a
-			// change since the listing): merge it now and try once more.
-			let remote: { text: string; rev: string } | null;
 			try {
-				remote = await api.download(abs(path));
-			} catch (err) {
-				if (!(err instanceof RemoteNotFound)) throw err;
-				remote = null;
+				await push(path);
+			} catch (e) {
+				if (!(e instanceof RemoteConflict)) throw e;
+				// The service has a newer version than our base (another device, or a
+				// change since the listing): merge it now and try once more.
+				const remote = await download(abs(path));
+				if (remote) await reconcile(path, remote);
+				else out.bases.set(path, null);
+				if (pending.has(path) && !conflicted.has(path)) await push(path);
 			}
-			if (remote) await reconcile(path, remote);
-			else out.bases.set(path, null);
-			if (pending.has(path) && !conflicted.has(path)) {
-				try {
-					await push(path);
-				} catch (again) {
-					if (!(again instanceof RemoteConflict)) throw again;
-				}
-			}
+		} catch (e) {
+			if (e instanceof RemoteConflict)
+				out.failed.push({ path, message: `${path} keeps changing elsewhere.` });
+			else fail(path, e);
 		}
 		done += 1;
 		if (uploads.length > 4) progress('Uploading', done / uploads.length);

@@ -4,10 +4,12 @@ import {
 	availableProviders,
 	challengeFor,
 	completeSignIn,
+	fetchRepos,
 	needsRefresh,
 	takeCloudResult,
 	takeSignInResult,
 	refreshCredentials,
+	SignInUnreachable,
 } from './oauth';
 
 const store = new Map<string, string>();
@@ -208,5 +210,81 @@ describe('oauth', () => {
 		const next = await refreshCredentials('gitlab', creds, config, 'https://app/cb/');
 		expect(next.token).toBe('new');
 		expect(next.oauth?.refreshToken).toBe('r');
+	});
+
+	it('tells a sign-in service that’s out of reach from one that refuses', async () => {
+		const creds = { token: 'old', oauth: { refreshToken: 'r', expiresAt: 0 } };
+		const refresh = () => refreshCredentials('github', creds, config, 'https://app/cb/');
+		const unreachable: (() => Promise<Response>)[] = [
+			() => Promise.reject(new TypeError('Failed to fetch')),
+			async () => new Response('Bad gateway', { status: 502 }),
+			async () => new Response('', { status: 429 }),
+		];
+		for (const answer of unreachable) {
+			vi.stubGlobal('fetch', vi.fn(answer));
+			await expect(refresh()).rejects.toBeInstanceOf(SignInUnreachable);
+		}
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response('{"error":"bad_refresh_token"}')),
+		);
+		await expect(refresh()).rejects.not.toBeInstanceOf(SignInUnreachable);
+	});
+});
+
+describe('listing repositories', () => {
+	/** Answer each address with its JSON and `Link: …; rel="next"`. */
+	function serve(pages: Record<string, { body: unknown; next?: string }>) {
+		const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+			const page = pages[url];
+			if (!page) return new Response(null, { status: 404 });
+			const headers: Record<string, string> = page.next
+				? { Link: `<https://x.example/first>; rel="first", <${page.next}>; rel="next"` }
+				: {};
+			return Response.json(page.body, { headers });
+		});
+		vi.stubGlobal('fetch', fetch);
+		return fetch;
+	}
+
+	it('reads every page of GitHub’s installations and their repositories', async () => {
+		const repo = (n: number) => ({
+			full_name: `ada/r${n}`,
+			clone_url: `https://github.com/ada/r${n}.git`,
+			private: false,
+			updated_at: `2026-01-0${n}T00:00:00Z`,
+			pushed_at: `2026-01-0${n}T00:00:00Z`,
+			default_branch: 'main',
+		});
+		const api = 'https://api.github.com/user/installations';
+		const repos = (id: number) => `${api}/${id}/repositories?per_page=100`;
+		serve({
+			[`${api}?per_page=100`]: { body: { installations: [{ id: 1 }] }, next: `${api}?page=2` },
+			[`${api}?page=2`]: { body: { installations: [{ id: 2 }] } },
+			[repos(1)]: { body: { repositories: [repo(1)] }, next: `${api}/1/repositories?page=2` },
+			[`${api}/1/repositories?page=2`]: { body: { repositories: [repo(2)] } },
+			[repos(2)]: { body: { repositories: [repo(3)] } },
+		});
+		const list = await fetchRepos('github', 't');
+		expect(list.map((r) => r.slug).sort()).toEqual(['ada/r1', 'ada/r2', 'ada/r3']);
+	});
+
+	it('follows Bitbucket’s pages, and sends the token nowhere else', async () => {
+		const value = (n: number) => ({
+			full_name: `ada/r${n}`,
+			is_private: true,
+			updated_on: '2026-01-01T00:00:00Z',
+			mainbranch: { name: 'main' },
+			links: { clone: [{ name: 'https', href: `https://bitbucket.org/ada/r${n}.git` }] },
+		});
+		const api = 'https://api.bitbucket.org/2.0/repositories';
+		const fetch = serve({
+			[`${api}?role=member&sort=-updated_on&pagelen=100`]: {
+				body: { values: [value(1)], next: `${api}?page=2` },
+			},
+			[`${api}?page=2`]: { body: { values: [value(2)], next: 'https://evil.example/' } },
+		});
+		expect((await fetchRepos('bitbucket', 't')).map((r) => r.slug)).toEqual(['ada/r1', 'ada/r2']);
+		expect(fetch).toHaveBeenCalledTimes(2);
 	});
 });
