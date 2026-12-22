@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { indexFileTree } from '$lib/org';
 import { buildSearch } from './search';
 import { Vault } from './vault';
 
@@ -48,5 +49,39 @@ describe('Vault', () => {
 		const search = buildSearch(vault);
 		expect(search.search('alph')[0]?.id).toBe('a');
 		expect(search.search('gamm')[0]?.id).toBe('c');
+	});
+
+	it('leaves COMMENT and archived trees out of the agenda, not out of the notes', () => {
+		const v = Vault.fromSources({
+			'a.org': [
+				':PROPERTIES:',
+				':ID: a',
+				':END:',
+				'* TODO Open',
+				'* TODO COMMENT Parked',
+				'** TODO Under it',
+				'* Archive :ARCHIVE:',
+				'** TODO Filed',
+				':PROPERTIES:',
+				':ID: filed',
+				':END:',
+				'* TODO Last',
+				'',
+			].join('\n'),
+		});
+		expect(v.agenda().map((i) => i.title)).toEqual(['Open', 'Last']);
+		const { index } = v.file('a.org')!;
+		expect(index.headlines).toHaveLength(6);
+		expect(index.headlines.map((h) => h.commented)).toEqual([
+			false,
+			true,
+			true,
+			false,
+			false,
+			false,
+		]);
+		expect(v.nodes.has('filed')).toBe(true);
+		expect(index.text).toContain('Under it');
+		expect(indexFileTree('a.org', v.file('a.org')!.source).headlines).toEqual(index.headlines);
 	});
 });
