@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findMentions, mentionMatcher, type MentionTarget } from './mentions';
+import { applyChanges } from '$lib/org';
+import { findMentions, linkMentionChanges, mentionMatcher, type MentionTarget } from './mentions';
 import { unlinkedReferences } from './unlinked';
 
 const note = (id: string, title: string, aliases: string[] = [], file = `${id}.org`) =>
@@ -88,5 +89,33 @@ describe('link suggestions', () => {
 			const refs = unlinkedReferences(t, [{ path: 'here.org', source }]);
 			expect(refs.some((r) => r.offset === m.from)).toBe(true);
 		}
+	});
+});
+
+describe('text that is easy to get wrong', () => {
+	const rust = mentionMatcher([note('r1', 'Rust'), note('ist', 'İstanbul')]);
+	const link = (source: string) =>
+		applyChanges(source, linkMentionChanges(findMentions(source, rust, { path: 'here.org' })));
+
+	it('links the words themselves after letters that grow in lower case', () => {
+		expect(link('Trip: talk (Rust). İ İ Next (Rust)')).toBe(
+			'Trip: talk ([[id:r1][Rust]]). İ İ Next (Rust)',
+		);
+		expect(link('İİ: talk (Rust). Next')).toBe('İİ: talk ([[id:r1][Rust]]). Next');
+		expect(link('In İstanbul.')).toBe('In [[id:ist][İstanbul]].');
+	});
+
+	it('never puts a link inside a link whose words wrap onto the next line', () => {
+		const wrapped = 'Read [[id:x][the great\nRust book]] today.\n';
+		expect(link(wrapped)).toBe(wrapped);
+		// A bracket left open earlier doesn't expose it, nor hide the next paragraph.
+		const stray = 'A [ stray\n[[id:x][Rust]] here\n\nRust ] there\n';
+		expect(link(stray)).toBe('A [ stray\n[[id:x][Rust]] here\n\n[[id:r1][Rust]] ] there\n');
+	});
+
+	it('reads on after a block or drawer that is never closed', () => {
+		expect(link('* A\n#+begin_src\n* B\n:LOGBOOK:\n* C\nRust\n')).toBe(
+			'* A\n#+begin_src\n* B\n:LOGBOOK:\n* C\n[[id:r1][Rust]]\n',
+		);
 	});
 });

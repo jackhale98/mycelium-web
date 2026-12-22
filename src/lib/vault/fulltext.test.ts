@@ -44,4 +44,12 @@ describe('fullTextSearch', () => {
 		expect(s.text.endsWith('…')).toBe(true);
 		expect(s.text.slice(...s.marks[0]!)).toBe('needle');
 	});
+
+	it('finds and marks words after letters that grow in lower case (İ)', () => {
+		const v = Vault.fromSources({ 'x.org': '#+title: Trip\nİİİ İstanbul and Rust\nThen Rust\n' });
+		const [hit] = fullTextSearch(v, 'rust');
+		expect(hit!.snippets.map((s) => s.text.slice(...s.marks[0]!))).toEqual(['Rust', 'Rust']);
+		expect(hit!.score).toBeGreaterThan(0);
+		expect(fullTextSearch(v, 'istanbul')).toHaveLength(1);
+	});
 });

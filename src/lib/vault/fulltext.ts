@@ -3,6 +3,7 @@
 /// contains it. Scanning the raw text on demand keeps memory flat and finds
 /// what is actually written (drawers, blocks and all).
 
+import { foldCase } from '$lib/org';
 import type { Vault, VaultFile } from './vault';
 
 export interface TextSnippet {
@@ -29,13 +30,13 @@ export interface FileHit {
 const lowered = new WeakMap<VaultFile, string>();
 const lower = (file: VaultFile) => {
 	let text = lowered.get(file);
-	if (text === undefined) lowered.set(file, (text = file.source.toLowerCase()));
+	if (text === undefined) lowered.set(file, (text = foldCase(file.source)));
 	return text;
 };
 
 export function searchTerms(query: string): string[] {
 	const terms: string[] = [];
-	for (const m of query.toLowerCase().matchAll(/"([^"]+)"|(\S+)/g)) {
+	for (const m of foldCase(query).matchAll(/"([^"]+)"|(\S+)/g)) {
 		const term = (m[1] ?? m[2] ?? '').trim();
 		if (term && !terms.includes(term)) terms.push(term);
 	}
@@ -45,7 +46,7 @@ export function searchTerms(query: string): string[] {
 const SNIPPET = 160;
 
 function snippet(line: string, terms: string[]): { text: string; marks: [number, number][] } {
-	const low = line.toLowerCase();
+	const low = foldCase(line);
 	const first = Math.min(...terms.map((t) => low.indexOf(t)).filter((i) => i >= 0));
 	let start = 0;
 	if (line.length > SNIPPET && first > SNIPPET / 3) start = first - Math.floor(SNIPPET / 3);
@@ -112,7 +113,7 @@ export function fullTextSearch(
 			pos += line.length + 1;
 		}
 		const title = file.index.title || file.path;
-		const titleBonus = terms.filter((t) => title.toLowerCase().includes(t)).length * 5;
+		const titleBonus = terms.filter((t) => foldCase(title).includes(t)).length * 5;
 		hits.push({
 			path: file.path,
 			title,
