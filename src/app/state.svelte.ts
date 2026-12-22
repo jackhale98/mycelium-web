@@ -104,6 +104,7 @@ import { Vault } from '$lib/vault/vault';
 import { fromMinutes } from './planner';
 import { demoDay, demoSources } from './demo';
 import { href } from './router.svelte';
+import { saveDrafts } from './drafts';
 import { TabLink, type TabMessage } from './tabs';
 import { inboxEntries } from './inbox';
 import { slugify } from './util';
@@ -1125,6 +1126,7 @@ class AppState {
 
 	/** Resolves once every pending autosave has been written. */
 	flush(): Promise<void> {
+		saveDrafts();
 		return this.#saving;
 	}
 

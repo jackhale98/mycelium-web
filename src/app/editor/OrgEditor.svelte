@@ -9,6 +9,8 @@
 	import { panes, usePane } from '../panes.svelte';
 	import FormatBar, { type FormatAction } from './FormatBar.svelte';
 	import { findMentions } from '$lib/vault/mentions';
+	import { keepBoth, keepDraft } from '../drafts';
+	import { editorText, toEditor, toSource, withEol } from './eol';
 
 	let {
 		path,
@@ -42,7 +44,9 @@
 
 	/** The line at the top of the screen (for switching back to reading). */
 	export function topAnchor(container: HTMLElement): Anchor | null {
-		return view ? editorAnchor(view, container) : null;
+		save();
+		const at = view ? editorAnchor(view, container) : null;
+		return at && { ...at, pos: toSource(source(), at.pos) };
 	}
 
 	let host: HTMLDivElement | undefined = $state();
@@ -101,6 +105,9 @@
 		});
 		view.focus();
 	}
+	const source = () => app.vault.file(path)?.source ?? '';
+	/** The file's text when the editor last matched it: what `pending` is an edit of. */
+	let base = '';
 	let pending: string | null = null;
 	let focused = $state(false);
 	let level = $state(0);
@@ -114,8 +121,13 @@
 	function save() {
 		if (timer) clearTimeout(timer);
 		timer = null;
-		if (pending !== null) app.setSource(path, pending);
+		if (pending === null) return;
+		const now = app.vault.file(path)?.source;
+		const typed = withEol(base, pending);
 		pending = null;
+		if (now === undefined) return;
+		app.setSource(path, now === base ? typed : keepBoth(base, typed, now));
+		base = source();
 	}
 
 	function follow(target: string, beside = false) {
@@ -134,6 +146,7 @@
 	$effect(() => {
 		if (!host) return;
 		let cancelled = false;
+		const forget = keepDraft(save);
 		void loadEditor().then(
 			([
 				{
@@ -160,9 +173,10 @@
 				lists = list;
 				sync = syncEditor;
 				refresh = refreshPreview;
+				base = source();
 				view = createEditor(
 					host.shadowRoot ?? host.attachShadow({ mode: 'open' }),
-					app.vault.file(path)?.source ?? '',
+					editorText(base),
 					{
 						keywords: () => app.vault.file(path)?.index.keywords ?? app.vault.keywords,
 						livePreview: () => app.livePreview,
@@ -211,13 +225,14 @@
 					flushSync();
 					if (anchor) {
 						// Same place on screen as in reading: no jump.
-						v.dispatch({ selection: { anchor: Math.min(anchor.pos, v.state.doc.length) } });
-						restoreEditor(v, anchor);
+						const pos = Math.min(toEditor(base, anchor.pos), v.state.doc.length);
+						v.dispatch({ selection: { anchor: pos } });
+						restoreEditor(v, { ...anchor, pos });
 						// The cursor is already on screen: focusing mustn't scroll to it again.
 						v.contentDOM.focus({ preventScroll: true });
 					} else {
 						if (focusAt !== null) {
-							const at = Math.min(focusAt, v.state.doc.length);
+							const at = Math.min(toEditor(base, focusAt), v.state.doc.length);
 							const lineEnd = v.state.doc.lineAt(at).to;
 							v.dispatch({ selection: { anchor: lineEnd }, scrollIntoView: true });
 						}
@@ -229,6 +244,7 @@
 		return () => {
 			cancelled = true;
 			save();
+			forget();
 			view?.destroy();
 			view = null;
 		};
@@ -249,7 +265,7 @@
 				? m[1]
 				: null;
 		save();
-		app.setTodo(path, line.from, nextTodoKeyword(current, config));
+		app.setTodo(path, toSource(source(), line.from), nextTodoKeyword(current, config));
 	}
 
 	let picker: HTMLInputElement | undefined = $state();
@@ -303,7 +319,7 @@
 		v.contentDOM.blur();
 		app.tableSheet = {
 			path,
-			offset,
+			offset: toSource(source(), offset),
 			done: () => {
 				const t = tables?.tableHere(v.state);
 				const at = Math.min(offset, v.state.doc.length);
@@ -440,8 +456,10 @@
 	// Changes made elsewhere (a TODO toggled, a pull) flow into the editor.
 	$effect(() => {
 		void app.rev;
-		const source = app.vault.file(path)?.source;
-		if (view && sync && source !== undefined && pending === null) sync(view, source);
+		const text = app.vault.file(path)?.source;
+		if (!view || !sync || text === undefined || pending !== null) return;
+		base = text;
+		sync(view, editorText(text));
 	});
 </script>
 
