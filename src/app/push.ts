@@ -39,14 +39,22 @@ export async function enablePush(settings: ReminderSettings): Promise<void> {
 	if (!reg) throw new Error('This browser can’t receive reminders while Mycelium is closed.');
 	const key = await serverKey();
 	if (!key) throw new Error('The sync server doesn’t have reminders set up.');
+	await uploadPush(settings, await subscription(reg, key));
+}
+
+/** This browser's push address, asking for one if it has none. */
+async function subscription(
+	reg: ServiceWorkerRegistration,
+	key?: string | null,
+): Promise<PushSubscription> {
 	const existing = await reg.pushManager.getSubscription();
-	const sub =
-		existing ??
-		(await reg.pushManager.subscribe({
-			userVisibleOnly: true,
-			applicationServerKey: fromBase64Url(key),
-		}));
-	await uploadPush(settings, sub);
+	if (existing) return existing;
+	key ??= await serverKey();
+	if (!key) throw new Error('Couldn’t reach the sync server to set up reminders again.');
+	return reg.pushManager.subscribe({
+		userVisibleOnly: true,
+		applicationServerKey: fromBase64Url(key),
+	});
 }
 
 /** Send the next week's reminders (replacing what the worker had). */
@@ -54,8 +62,17 @@ export async function uploadPush(
 	settings: ReminderSettings,
 	sub?: PushSubscription | null,
 ): Promise<void> {
-	sub ??= await (await registration())?.pushManager.getSubscription();
-	if (!sub) return;
+	if (!sub) {
+		const reg = await registration();
+		if (!reg) return;
+		// Browsers drop a push address now and then (or the person cleared it): without a
+		// new one, reminders would just stop.
+		if (Notification.permission !== 'granted')
+			throw new Error(
+				'Notifications are blocked, so reminders can’t arrive while Mycelium is closed.',
+			);
+		sub = await subscription(reg);
+	}
 	const p256dh = sub.getKey('p256dh');
 	const auth = sub.getKey('auth');
 	if (!p256dh || !auth) return;
