@@ -104,6 +104,8 @@ export interface SyncBase {
 	path: string;
 	rev: string;
 	source: string;
+	/** Starts with a byte order mark, or isn't UTF-8 (see `Base` in the sync engine). */
+	encoding?: 'bom' | 'other' | undefined;
 }
 
 export interface SavedAgendaView {
@@ -138,6 +140,8 @@ export interface CachedBlob {
 	path: string;
 	data: Blob;
 	fetchedAt: number;
+	/** The service's version, once a listing has told us (WebDAV). */
+	rev?: string;
 }
 
 class MyceliumDB extends Dexie {

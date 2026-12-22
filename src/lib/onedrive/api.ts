@@ -9,12 +9,16 @@ import {
 	RemoteConflict,
 	RemoteError,
 	RemoteNotFound,
+	retryAfter,
+	syncable,
 	type RemoteBlobs,
 	type RemoteBrowser,
 	type RemoteEntry,
 	type RemoteFiles,
 	type RemoteListing,
+	type RemoteText,
 } from '$lib/sync/remote';
+import { decodeText, encodeText } from '$lib/vault/files';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const MS_AUTHORIZE = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
@@ -49,6 +53,11 @@ interface Cursor {
 	root: string;
 	/** Folder id → lower-cased path, to place deletions and spot renamed folders. */
 	folders: Record<string, string>;
+	/**
+	 * Org file id → lower-cased path: a file that's renamed or moved is reported
+	 * only where it is now. (Cursors saved before this was kept don't have it.)
+	 */
+	files?: Record<string, string>;
 }
 
 /** Encode a path for Graph's `root:/…:` addressing. */
@@ -130,8 +139,8 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		return this.#all(`${this.#item(path, 'children')}?$top=999&$select=id,name,eTag,file,folder`);
 	}
 
-	/** Walk a folder: its files and its folders (by id), recursively. */
-	async #walk(root: string, folders: Record<string, string>): Promise<RemoteEntry[]> {
+	/** Walk a folder: its files, noting its folders and org files by id, recursively. */
+	async #walk(root: string, seen: Required<Pick<Cursor, 'folders' | 'files'>>) {
 		const files: RemoteEntry[] = [];
 		let level = [root];
 		while (level.length) {
@@ -142,10 +151,12 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 					const path = `${dir}/${it.name}`;
 					if (it.folder) {
 						if (it.name!.startsWith('.')) continue;
-						folders[it.id] = path.toLowerCase();
+						seen.folders[it.id] = path.toLowerCase();
 						next.push(path);
-					} else if (it.file)
+					} else if (it.file) {
+						if (syncable(it.name!)) seen.files[it.id] = path.toLowerCase();
 						files.push({ tag: 'file', path, pathLower: path.toLowerCase(), rev: it.eTag ?? '' });
+					}
 				}
 			});
 			level = next;
@@ -162,11 +173,11 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 	async #full(root: string): Promise<RemoteListing> {
 		// Take the change position first, so nothing that changes during the walk is missed.
 		const delta = await this.#latest();
-		const folders: Record<string, string> = {};
-		const entries = await this.#walk(root, folders);
+		const seen = { folders: {}, files: {} };
+		const entries = await this.#walk(root, seen);
 		return {
 			entries,
-			cursor: JSON.stringify({ delta, root, folders } satisfies Cursor),
+			cursor: JSON.stringify({ delta, root, ...seen } satisfies Cursor),
 			complete: true,
 		};
 	}
@@ -179,24 +190,32 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		} catch {
 			throw new CursorExpired();
 		}
+		if (!cursor.files) return this.#full(cursor.root);
 		const rootLower = cursor.root.toLowerCase();
 		const inside = (p: string) => !rootLower || p.startsWith(`${rootLower}/`);
 		const { items, deltaLink } = await this.#all(cursor.delta);
 		const folders = { ...cursor.folders };
+		const files = { ...cursor.files };
+		// Items come in no useful order, each as it is now: a file deleted and one
+		// made in its place are two items. Deletions first, so what exists wins.
+		const gone: RemoteEntry[] = [];
 		const entries: RemoteEntry[] = [];
 		const newFolders: string[] = [];
-		for (const it of items) {
+		// An item listed more than once: its last mention counts.
+		for (const it of new Map(items.map((i) => [i.id, i])).values()) {
 			if (it.root) continue;
 			const parent = parentPath(it.parentReference?.path);
 			const path = parent !== null && it.name ? `${parent}/${it.name}` : null;
 			if (it.deleted) {
-				const known = folders[it.id];
+				const known = folders[it.id] ?? files[it.id];
 				if (known) {
 					delete folders[it.id];
-					entries.push({ tag: 'deleted', path: known, pathLower: known });
+					delete files[it.id];
+					const spelled = path?.toLowerCase() === known ? path : known;
+					gone.push({ tag: 'deleted', path: spelled, pathLower: known });
 				} else if (path) {
 					if (inside(path.toLowerCase()))
-						entries.push({ tag: 'deleted', path, pathLower: path.toLowerCase() });
+						gone.push({ tag: 'deleted', path, pathLower: path.toLowerCase() });
 				}
 				// Work drives often leave out where a deleted item was: list everything.
 				else return this.#full(cursor.root);
@@ -214,39 +233,62 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 				}
 				continue;
 			}
-			if (it.file && inside(lower))
-				entries.push({ tag: 'file', path, pathLower: lower, rev: it.eTag ?? '' });
+			if (!it.file) continue;
+			// Renamed, or moved to another folder: it's gone from where it was.
+			const before = files[it.id];
+			if (before && before !== lower) {
+				delete files[it.id];
+				gone.push({ tag: 'deleted', path: before, pathLower: before });
+			}
+			if (!inside(lower)) continue;
+			if (syncable(it.name!)) files[it.id] = lower;
+			entries.push({ tag: 'file', path, pathLower: lower, rev: it.eTag ?? '' });
 		}
 		// A new folder (or one moved in) may arrive with its files unlisted.
-		for (const dir of newFolders) entries.push(...(await this.#walk(dir, folders)));
+		for (const dir of newFolders) entries.push(...(await this.#walk(dir, { folders, files })));
 		return {
-			entries,
+			entries: [...gone, ...entries],
 			cursor: JSON.stringify({
 				delta: deltaLink ?? cursor.delta,
 				root: cursor.root,
 				folders,
+				files,
 			} satisfies Cursor),
 		};
 	}
 
-	async download(path: string): Promise<{ text: string; rev: string }> {
+	/** An item and its contents. */
+	async #content(path: string): Promise<{ item: Item; bytes: Uint8Array }> {
 		const item = await this.#json<Item>(this.#item(path));
 		const url = item['@microsoft.graph.downloadUrl'];
 		if (!url) throw new RemoteNotFound(path);
 		// A short-lived, pre-signed link: no Authorization header (and none allowed).
-		const res = await this.fetcher(url);
+		const res = await this.fetcher(
+			url,
+			typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(60_000) } : {},
+		);
 		if (!res.ok) throw await failure(res);
-		return { text: await res.text(), rev: item.eTag ?? '' };
+		return { item, bytes: new Uint8Array(await res.arrayBuffer()) };
 	}
 
-	async upload(path: string, text: string, rev: string | null): Promise<{ rev: string }> {
+	async download(path: string): Promise<RemoteText> {
+		const { item, bytes } = await this.#content(path);
+		return { ...decodeText(bytes), rev: item.eTag ?? '' };
+	}
+
+	async upload(
+		path: string,
+		text: string,
+		rev: string | null,
+		bom = false,
+	): Promise<{ rev: string }> {
 		const url = rev
 			? this.#item(path, 'content')
 			: `${this.#item(path, 'content')}?@microsoft.graph.conflictBehavior=fail`;
 		const res = await this.#call(url, {
 			method: 'PUT',
 			headers: { 'Content-Type': 'text/plain', ...(rev ? { 'If-Match': rev } : {}) },
-			body: new TextEncoder().encode(text),
+			body: encodeText(text, bom) as unknown as BodyInit,
 		});
 		if (res.status === 412 || res.status === 409) throw new RemoteConflict(path);
 		if (!res.ok) throw await failure(res);
@@ -265,12 +307,7 @@ export class GraphDrive implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 	}
 
 	async downloadBytes(path: string): Promise<Uint8Array> {
-		const item = await this.#json<Item>(this.#item(path));
-		const url = item['@microsoft.graph.downloadUrl'];
-		if (!url) throw new RemoteNotFound(path);
-		const res = await this.fetcher(url);
-		if (!res.ok) throw await failure(res);
-		return new Uint8Array(await res.arrayBuffer());
+		return (await this.#content(path)).bytes;
 	}
 
 	/** Simple upload (Graph takes up to 250 MB this way). */
@@ -307,7 +344,7 @@ async function failure(res: Response): Promise<RemoteError> {
 	} catch {
 		/* not JSON */
 	}
-	return new RemoteError(res.status, summary, 'OneDrive');
+	return new RemoteError(res.status, summary, 'OneDrive', retryAfter(res.headers));
 }
 
 // ------------------------------------------------------------------ account and drives

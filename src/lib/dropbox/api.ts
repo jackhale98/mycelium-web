@@ -13,12 +13,15 @@ import {
 	RemoteConflict,
 	RemoteError,
 	RemoteNotFound,
+	retryAfter,
 	type RemoteBlobs,
 	type RemoteBrowser,
 	type RemoteEntry,
 	type RemoteFiles,
 	type RemoteListing,
+	type RemoteText,
 } from '$lib/sync/remote';
+import { decodeText, encodeText } from '$lib/vault/files';
 
 export type DropboxEntry = RemoteEntry;
 
@@ -32,8 +35,8 @@ export interface ListResult {
 export { RemoteConflict as DropboxConflict };
 
 export class DropboxError extends RemoteError {
-	constructor(status: number, summary: string) {
-		super(status, summary, 'Dropbox');
+	constructor(status: number, summary: string, retryAfter?: number) {
+		super(status, summary, 'Dropbox', retryAfter);
 	}
 }
 
@@ -136,7 +139,7 @@ export class DropboxApi implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		return { entries, cursor: page.cursor, hasMore: false };
 	}
 
-	async download(path: string): Promise<{ text: string; rev: string }> {
+	async download(path: string): Promise<RemoteText> {
 		const res = await this.#call(`${CONTENT}/files/download`, {
 			method: 'POST',
 			headers: { 'Dropbox-API-Arg': apiArg({ path }) },
@@ -147,7 +150,7 @@ export class DropboxApi implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 			throw err;
 		}
 		const meta = JSON.parse(res.headers.get('Dropbox-API-Result') ?? '{}') as { rev?: string };
-		return { text: await res.text(), rev: meta.rev ?? '' };
+		return { ...decodeText(new Uint8Array(await res.arrayBuffer())), rev: meta.rev ?? '' };
 	}
 
 	/**
@@ -158,6 +161,7 @@ export class DropboxApi implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 		path: string,
 		text: string,
 		rev: string | null,
+		bom = false,
 	): Promise<{ rev: string; path: string }> {
 		const res = await this.#call(`${CONTENT}/files/upload`, {
 			method: 'POST',
@@ -171,7 +175,7 @@ export class DropboxApi implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 					strict_conflict: true,
 				}),
 			},
-			body: new TextEncoder().encode(text),
+			body: encodeText(text, bom) as unknown as BodyInit,
 		});
 		if (res.status === 409) {
 			const err = await failure(res);
@@ -246,13 +250,19 @@ export class DropboxApi implements RemoteFiles, RemoteBrowser, RemoteBlobs {
 
 async function failure(res: Response): Promise<DropboxError> {
 	let summary = '';
+	let wait = retryAfter(res.headers);
 	try {
-		const body = (await res.json()) as { error_summary?: string; error?: string };
-		summary = body.error_summary ?? body.error ?? '';
+		const body = (await res.json()) as {
+			error_summary?: string;
+			error?: string | { retry_after?: number };
+		};
+		summary = body.error_summary ?? (typeof body.error === 'string' ? body.error : '');
+		if (typeof body.error === 'object' && body.error?.retry_after)
+			wait ??= body.error.retry_after * 1000;
 	} catch {
 		/* not JSON */
 	}
-	return new DropboxError(res.status, summary);
+	return new DropboxError(res.status, summary, wait);
 }
 
 // ------------------------------------------------------------------ sign-in

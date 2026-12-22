@@ -13,10 +13,12 @@ import {
 	type VaultRecord,
 } from '$lib/store/db';
 import type { LoadProgress } from '$lib/git/workspace';
+import { exclusive } from '$lib/store/lock';
+import { mergeText, type Resolution } from '$lib/git/merge';
 import { detectKeywords, detectLayout, inVault } from '$lib/vault/layout';
 import type { VaultFile } from '$lib/vault/vault';
 import { syncFolder, type Base, type SyncResult } from './engine';
-import { RemoteAuthError, syncable } from './remote';
+import { RemoteAuthError, RemoteError, syncable } from './remote';
 import {
 	openClient,
 	refreshTokens,
@@ -30,17 +32,37 @@ export { syncable };
 
 export type CloudRecord = VaultRecord & { cloud: CloudState };
 
-export interface CloudSyncOutcome extends Pick<SyncResult, 'conflicts' | 'pulled' | 'pushed'> {
-	/** Local files that changed (`null`: deleted), for the open vault to apply. */
-	changes: { path: string; source: string | null }[];
+/** A file a sync changed in this browser's copy. */
+export interface CloudChange {
+	path: string;
+	/** The text now (`null`: deleted), and the one it replaced. */
+	source: string | null;
+	was: string | null;
+	/** What the service last had from here, to merge against if `source` can't be applied. */
+	base: string;
 }
+
+export interface CloudSyncOutcome extends Pick<
+	SyncResult,
+	'conflicts' | 'pulled' | 'pushed' | 'failed' | 'stopped'
+> {
+	/** For the open vault to apply. */
+	changes: CloudChange[];
+	/** Attachments that changed in the service: any copy shown is out of date. */
+	attachments: string[];
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class CloudWorkspace {
 	readonly kind = 'cloud';
 	#client: Promise<CloudClient> | null = null;
-	#syncing: Promise<unknown> = Promise.resolve();
-	/** Paths saved while a sync is running: they stay pending, and sync doesn't overwrite them. */
-	#touched = new Set<string>();
+	/** Set when the vault is removed here: a sync still running stops, and stores nothing. */
+	#removed = new AbortController();
+	/** Uploads whose answer never came (see `SyncInput.sent`). */
+	#sent = new Map<string, string>();
+	/** Files that aren't UTF-8: shown, but never written. */
+	readonly unreadable = new Set<string>();
 
 	private constructor(
 		public record: CloudRecord,
@@ -63,7 +85,7 @@ export class CloudWorkspace {
 		const ws = new CloudWorkspace(record, config, fetcher);
 		await db().vaults.put(record);
 		try {
-			await ws.sync(undefined, onProgress);
+			await ws.#download(onProgress);
 			const files = await db().files.where('vaultId').equals(record.id).toArray();
 			record.layout = detectLayout(
 				files.map((f) => ({ path: f.path, hasId: /^[ \t]*:ID:[ \t]+\S/im.test(f.source) })),
@@ -78,6 +100,21 @@ export class CloudWorkspace {
 		}
 		void requestPersistence();
 		return ws;
+	}
+
+	/** The first download. What has arrived is kept, so trying again carries on from there. */
+	async #download(onProgress?: (p: LoadProgress) => void) {
+		for (let failures = 0; ;) {
+			const { stopped, pulled } = await this.sync(undefined, onProgress);
+			if (!stopped) return;
+			const e = stopped.error;
+			if (e instanceof RemoteAuthError) throw e;
+			failures = pulled ? 1 : failures + 1;
+			if (failures > 3) throw e;
+			onProgress?.({ phase: 'Waiting to continue', ratio: null });
+			const asked = e instanceof RemoteError ? (e.retryAfter ?? 0) : 0;
+			await wait(Math.min(60_000, Math.max(asked, failures * 2000)));
+		}
 	}
 
 	get service() {
@@ -125,12 +162,21 @@ export class CloudWorkspace {
 	}
 
 	async #refresh() {
+		// Another tab may have renewed it already.
+		const saved = (await db().vaults.get(this.record.id))?.cloud;
+		if (saved && saved.accessToken !== this.record.cloud.accessToken) {
+			this.record.cloud = { ...this.record.cloud, ...signIn(saved) };
+			if (!saved.expiresAt || saved.expiresAt - 60_000 > Date.now()) return;
+		}
 		let next: OAuthTokens;
 		try {
 			next = await refreshTokens(this.record.cloud, this.config, this.fetcher);
 		} catch (e) {
 			// Offline isn't signed out.
 			if (e instanceof TypeError || (e as Error)?.name === 'TimeoutError') throw e;
+			const status = /^HTTP (429|5\d\d)$/.exec((e as Error)?.message ?? '')?.[1];
+			if (status)
+				throw new RemoteError(Number(status), 'Couldn’t renew the sign-in.', this.service.name);
 			throw new RemoteAuthError(`${this.service.name} signed you out.`);
 		}
 		await this.#updateCloud({
@@ -140,9 +186,22 @@ export class CloudWorkspace {
 		});
 	}
 
-	async #updateCloud(patch: Partial<CloudState>) {
-		this.record.cloud = { ...this.record.cloud, ...patch };
-		await db().vaults.put(this.record);
+	/**
+	 * Change the stored connection. What's stored counts, not this copy of it: another
+	 * tab may have saved since, or removed the vault (then it stays removed).
+	 */
+	async #updateCloud(
+		patch: Partial<CloudState> | ((now: CloudState) => Partial<CloudState>),
+		record: Partial<VaultRecord> = {},
+	) {
+		await db().transaction('rw', db().vaults, async () => {
+			const now = (await db().vaults.get(this.record.id))?.cloud;
+			if (!now) return;
+			const cloud = { ...now, ...(typeof patch === 'function' ? patch(now) : patch) };
+			await db().vaults.update(this.record.id, { ...record, cloud });
+			this.record.cloud = cloud;
+			Object.assign(this.record, record);
+		});
 	}
 
 	/** New sign-in or password for the same folder. */
@@ -157,7 +216,14 @@ export class CloudWorkspace {
 
 	/** The vault's files from this browser's copy (downloading it first if it's never synced). */
 	async load(onProgress?: (p: LoadProgress) => void): Promise<VaultFile[]> {
-		if (this.record.cloud.cursor === null) await this.sync(undefined, onProgress);
+		// Never synced (a first download that left some files out still counts).
+		if (this.record.cloud.cursor === null && !this.record.lastSync) {
+			const { stopped } = await this.sync(undefined, onProgress);
+			if (stopped) throw stopped.error;
+		}
+		this.unreadable.clear();
+		for (const b of await db().syncbase.where('vaultId').equals(this.record.id).toArray())
+			if (b.encoding === 'other') this.unreadable.add(b.path);
 		onProgress?.({ phase: 'Opening vault', ratio: null });
 		const cached = await db().files.where('vaultId').equals(this.record.id).toArray();
 		const out: VaultFile[] = [];
@@ -186,13 +252,14 @@ export class CloudWorkspace {
 
 	/** Keep edits in this browser and mark them for upload on the next sync. */
 	async save(changes: { path: string; source: string | null; file?: VaultFile }[]): Promise<void> {
-		await this.cache(changes);
-		const pending = new Set(this.record.cloud.pending);
-		for (const c of changes) {
-			pending.add(c.path);
-			this.#touched.add(c.path);
-		}
-		await this.#updateCloud({ pending: [...pending] });
+		// Both or neither: an edit that isn't marked would never upload.
+		await db().transaction('rw', db().files, db().vaults, async () => {
+			if (!(await db().vaults.get(this.record.id))) return;
+			await this.cache(changes);
+			await this.#updateCloud((now) => ({
+				pending: [...new Set([...now.pending, ...changes.map((c) => c.path)])],
+			}));
+		});
 	}
 
 	async cache(changes: { path: string; source: string | null; file?: VaultFile }[]) {
@@ -200,83 +267,159 @@ export class CloudWorkspace {
 			for (const c of changes) {
 				const key = fileKey(this.record.id, c.path);
 				if (c.source === null) await db().files.delete(key);
-				else
-					await db().files.put({
-						key,
-						vaultId: this.record.id,
-						path: c.path,
-						oid: '',
-						source: c.source,
-						index: c.file?.index ?? scanFile(c.path, c.source, this.record.keywords),
-						indexVersion: INDEX_VERSION,
-					});
+				else await db().files.put(this.#cached(c.path, c.source, c.file));
 			}
 		});
+	}
+
+	#cached(path: string, source: string, file?: VaultFile): CachedFile {
+		return {
+			key: fileKey(this.record.id, path),
+			vaultId: this.record.id,
+			path,
+			oid: '',
+			source,
+			index: file?.index ?? scanFile(path, source, this.record.keywords),
+			indexVersion: INDEX_VERSION,
+		};
 	}
 
 	/**
-	 * Exchange changes with the service. Runs one at a time; `resolutions` are the
-	 * texts chosen for files that conflicted last time.
+	 * Exchange changes with the service. Runs one at a time, whichever tab asks;
+	 * `resolutions` are what was chosen for files that conflicted last time.
 	 */
 	sync(
-		resolutions?: Map<string, string>,
+		resolutions?: Map<string, Resolution>,
 		onProgress?: (p: LoadProgress) => void,
 	): Promise<CloudSyncOutcome> {
-		const run = this.#syncing.then(() => this.#sync(resolutions, onProgress));
-		this.#syncing = run.catch(() => undefined);
-		return run;
+		return exclusive(`sync-${this.record.id}`, () => this.#sync(resolutions, onProgress));
 	}
 
 	async #sync(
-		resolutions?: Map<string, string>,
+		resolutions?: Map<string, Resolution>,
 		onProgress?: (p: LoadProgress) => void,
 	): Promise<CloudSyncOutcome> {
 		const id = this.record.id;
-		this.#touched.clear();
+		// Another tab may have synced or saved since this one read the record.
+		const stored = await db().vaults.get(id);
+		if (!stored?.cloud) throw new Error('This vault was removed.');
+		this.record.cloud = stored.cloud;
+		const { root, cursor, pending } = stored.cloud;
+		/** The local texts this sync worked from. */
+		const read = new Map<string, string | null>();
+		const bases = new Map(
+			(await db().syncbase.where('vaultId').equals(id).toArray()).map((b) => [
+				b.path,
+				{ rev: b.rev, source: b.source, encoding: b.encoding } satisfies Base,
+			]),
+		);
 		const result = await syncFolder({
 			api: await this.client(),
 			caseSensitive: this.service.caseSensitive,
-			root: this.record.cloud.root,
-			cursor: this.record.cloud.cursor,
-			pending: this.record.cloud.pending,
+			root,
+			cursor,
+			pending,
 			include: syncable,
 			resolutions,
+			sent: this.#sent,
+			signal: this.#removed.signal,
 			onProgress: (phase, ratio) => onProgress?.({ phase, ratio }),
 			store: {
-				local: async (path) => (await db().files.get(fileKey(id, path)))?.source ?? null,
+				local: async (path) => {
+					const text = (await db().files.get(fileKey(id, path)))?.source ?? null;
+					if (!read.has(path)) read.set(path, text);
+					return text;
+				},
 				paths: async () =>
 					(await db().files.where('vaultId').equals(id).toArray()).map((f) => f.path),
-				bases: async () =>
-					new Map(
-						(await db().syncbase.where('vaultId').equals(id).toArray()).map((b) => [
-							b.path,
-							{ rev: b.rev, source: b.source } satisfies Base,
-						]),
-					),
+				bases: async () => bases,
 			},
 		});
-		// A file saved meanwhile keeps its newer text; the app merges it with what
-		// came in (see `changes`) and saves the result, which uploads next time.
-		const touched = new Set(this.#touched);
-		await this.cache(result.writes.filter((w) => !touched.has(w.path)));
-		await db().transaction('rw', db().syncbase, async () => {
-			for (const [path, base] of result.bases) {
+		const changes: CloudChange[] = [];
+		await db().transaction('rw', db().files, db().syncbase, db().vaults, async () => {
+			const vault = await db().vaults.get(id);
+			// Removed while it ran: leave nothing behind.
+			if (!vault?.cloud) return;
+			const now = async (path: string) => (await db().files.get(fileKey(id, path)))?.source ?? null;
+			/** What a file was here when this sync took it into account. */
+			const seen = (path: string) =>
+				(pending.includes(path) ? read.get(path) : bases.get(path)?.source) ?? null;
+			// Saved here while it ran: still to upload.
+			const edited = new Set<string>();
+			for (const path of vault.cloud.pending)
+				if (!pending.includes(path) || (read.has(path) && (await now(path)) !== read.get(path)))
+					edited.add(path);
+			const nextBases = new Map(result.bases);
+			// The last write to a path is the one that counts.
+			for (const [path, source] of new Map(result.writes.map((w) => [w.path, w.source]))) {
+				const was = await now(path);
+				const change = { path, source, was, base: seen(path) ?? '' };
+				if (edited.has(path) && was !== null) {
+					// Keep both. (If it's gone there, what was saved goes up as a new file.)
+					if (source === null) continue;
+					const merged = mergeText(change.base, was, source);
+					if (!merged.clean) {
+						// They overlap: the next sync merges both against what they started from.
+						nextBases.set(path, {
+							...result.bases.get(path)!,
+							rev: 'stale',
+							source: change.base,
+						});
+						continue;
+					}
+					change.source = merged.text;
+				}
+				if (change.source === null) await db().files.delete(fileKey(id, path));
+				else await db().files.put(this.#cached(path, change.source));
+				changes.push(change);
+			}
+			for (const [path, base] of nextBases) {
 				const key = fileKey(id, path);
 				if (base) await db().syncbase.put({ key, vaultId: id, path, ...base });
 				else await db().syncbase.delete(key);
+				if (base?.encoding === 'other') this.unreadable.add(path);
+				else this.unreadable.delete(path);
 			}
+			await this.#updateCloud(
+				{ cursor: result.cursor, pending: [...new Set([...result.pending, ...edited])] },
+				result.stopped ? {} : { lastSync: Date.now() },
+			);
 		});
-		this.record.lastSync = Date.now();
-		await this.#updateCloud({
-			cursor: result.cursor,
-			pending: [...new Set([...result.pending, ...touched, ...this.#touched])],
-		});
+		const { conflicts, pulled, pushed, failed, stopped } = result;
 		return {
-			changes: result.writes,
-			conflicts: result.conflicts,
-			pulled: result.pulled,
-			pushed: result.pushed,
+			changes,
+			attachments: await this.#staleBlobs(result, stored.lastSync ?? 0).catch(() => []),
+			conflicts,
+			pulled,
+			pushed,
+			failed,
+			...(stopped ? { stopped } : {}),
 		};
+	}
+
+	/** Drop cached attachments that changed in the service since they were fetched. */
+	async #staleBlobs({ others, full, stopped }: SyncResult, lastSync: number): Promise<string[]> {
+		if (stopped || (!others.length && !full)) return [];
+		const fold = (p: string) => (this.service.caseSensitive ? p : p.toLowerCase());
+		const listed = new Map(others.map((o) => [fold(o.path), o.rev]));
+		const stale: string[] = [];
+		for (const blob of await db().blobs.where('vaultId').equals(this.record.id).toArray()) {
+			const parts = fold(blob.path).split('/');
+			// Hidden folders aren't listed.
+			if (parts.some((p) => p.startsWith('.'))) continue;
+			const rev = listed.get(parts.join('/'));
+			let keep: boolean;
+			if (full) {
+				// Everything is listed, changed or not, so versions are compared. A copy
+				// fetched since the last sync is this version.
+				keep = !!rev && (blob.rev ?? (blob.fetchedAt > lastSync ? rev : null)) === rev;
+				if (keep && !blob.rev) await db().blobs.update(blob.key, { rev: rev! });
+			} else keep = !parts.some((_, i) => listed.has(parts.slice(0, i + 1).join('/')));
+			if (keep) continue;
+			await db().blobs.delete(blob.key);
+			stale.push(blob.path);
+		}
+		return stale;
 	}
 
 	/**
@@ -285,9 +428,18 @@ export class CloudWorkspace {
 	 */
 	async rebase(path: string, base: string): Promise<void> {
 		const key = fileKey(this.record.id, path);
-		await db().syncbase.put({ key, vaultId: this.record.id, path, rev: 'stale', source: base });
-		if (!this.record.cloud.pending.includes(path))
-			await this.#updateCloud({ pending: [...this.record.cloud.pending, path] });
+		await db().transaction('rw', db().syncbase, db().vaults, async () => {
+			const { encoding } = (await db().syncbase.get(key)) ?? {};
+			await db().syncbase.put({
+				key,
+				vaultId: this.record.id,
+				path,
+				rev: 'stale',
+				source: base,
+				encoding,
+			});
+			await this.#updateCloud((now) => ({ pending: [...new Set([...now.pending, path])] }));
+		});
 	}
 
 	/** A text file outside the vault's notes (an archive file) from this browser's copy, or `null`. */
@@ -332,20 +484,23 @@ export class CloudWorkspace {
 
 	async updateRecord(patch: Partial<VaultRecord>) {
 		Object.assign(this.record, patch);
-		await db().vaults.put(this.record);
+		await db().vaults.update(this.record.id, patch);
 	}
 
 	/** Forget parsed indexes (keeping the texts, which may hold edits not yet uploaded). */
 	async clearCache(): Promise<void> {
-		const files = await db().files.where('vaultId').equals(this.record.id).toArray();
-		await db().files.bulkPut(
-			files.map((f) => ({ ...f, index: undefined as unknown as CachedFile['index'] })),
-		);
+		await db().transaction('rw', db().files, async () => {
+			const files = await db().files.where('vaultId').equals(this.record.id).toArray();
+			await db().files.bulkPut(
+				files.map((f) => ({ ...f, index: undefined as unknown as CachedFile['index'] })),
+			);
+		});
 	}
 
 	/** Forget the vault here. The folder in the service is untouched. */
 	async destroy(): Promise<void> {
 		const id = this.record.id;
+		this.#removed.abort();
 		await db().transaction('rw', [db().files, db().syncbase, db().vaults, db().blobs], async () => {
 			await db().files.where('vaultId').equals(id).delete();
 			await db().blobs.where('vaultId').equals(id).delete();
@@ -354,3 +509,10 @@ export class CloudWorkspace {
 		});
 	}
 }
+
+/** Just the sign-in of a connection. */
+const signIn = ({ accessToken, refreshToken, expiresAt }: CloudState) => ({
+	accessToken,
+	refreshToken,
+	expiresAt,
+});
