@@ -605,7 +605,7 @@ test('the branch list goes back when a branch can’t be opened', async ({ page,
 	const branch = page.getByRole('combobox', { name: 'Branch' });
 	const go = (hash: string) => page.evaluate((h) => (location.hash = h), hash);
 	await go('#/changes');
-	const first = await branch.inputValue({ timeout: 15_000 });
+	await expect(branch).toHaveValue('main', { timeout: 15_000 });
 	await page.getByPlaceholder(/branch/i).fill('spare');
 	await page.getByRole('button', { name: 'Create', exact: true }).click();
 	await expect(branch).toHaveValue('spare');
@@ -613,7 +613,7 @@ test('the branch list goes back when a branch can’t be opened', async ({ page,
 	await page.getByRole('checkbox').nth(2).check();
 	await go('#/changes');
 	await expect(page.getByRole('region', { name: /^Diff of/ })).toBeVisible();
-	await branch.selectOption(first);
+	await branch.selectOption('main');
 	await expect(page.getByText('Commit or discard your changes before switching')).toBeVisible();
 	await expect(branch).toHaveValue('spare');
 });

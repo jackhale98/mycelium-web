@@ -49,7 +49,11 @@ async function typeAtEnd(page: Page, text: string) {
 test('typing in a file with Windows line endings keeps them', async ({ page }) => {
 	const crlf = NOTE.replaceAll('\n', '\r\n');
 	await openFolder(page, crlf);
-	await typeAtEnd(page, 'More.\nEnd');
+	await typeAtEnd(page, 'More.');
+	const lines = await page.locator('.cm-line').count();
+	await page.keyboard.press('Enter');
+	await expect(page.locator('.cm-line')).toHaveCount(lines + 1);
+	await page.keyboard.type('End');
 	await expect.poll(() => onDisk(page)).toBe(`${crlf}More.\r\nEnd`);
 });
 
