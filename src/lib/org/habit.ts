@@ -7,7 +7,7 @@
 /// and `!` today. Days are absolute day numbers (`time-to-days`).
 
 import { toDayNumber, fromDayNumber } from './date';
-import { headlineLevel, owningHeadline } from './headline';
+import { lineLevel, owningHeadline } from './headline';
 import { getPlanning, setPlanning } from './planning';
 import { getProperty, setProperty } from './properties';
 import { applyChanges, splitLines } from './text';
@@ -55,7 +55,7 @@ export function parseHabit(
 	// The entry's own text: up to its first child (or the end of the subtree).
 	let end = lines.length;
 	for (let i = h.line.index + 1; i < lines.length; i += 1) {
-		const level = headlineLevel(lines[i]!.text);
+		const level = lineLevel(lines[i]!);
 		if (level > 0) {
 			end = i;
 			break;

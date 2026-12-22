@@ -15,7 +15,7 @@
 /// estimate. Timestamps inside sentences are left alone: they're
 /// appointments someone wrote, not sessions.
 
-import { headlineLevel, owningHeadline } from './headline';
+import { lineLevel, owningHeadline } from './headline';
 import { splitLines, type Change, type Line } from './text';
 import { readTimestamp } from './timestamp';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig, type OrgTimestamp } from './types';
@@ -30,7 +30,6 @@ export interface Session {
 const PLANNING = /^[ \t]*(?:SCHEDULED|DEADLINE|CLOSED):/;
 const DRAWER_START = /^[ \t]*:[\w-]+:[ \t]*$/;
 const DRAWER_END = /^[ \t]*:END:[ \t]*$/i;
-const BLOCK_START = /^[ \t]*#\+begin_(\w+)/i;
 
 /** The entry's own lines (up to its first child heading), after its headline. */
 function entryLines(source: string, offset: number, config: KeywordConfig) {
@@ -39,7 +38,7 @@ function entryLines(source: string, offset: number, config: KeywordConfig) {
 	if (!h) return null;
 	const own: Line[] = [];
 	for (let i = h.line.index + 1; i < lines.length; i += 1) {
-		if (headlineLevel(lines[i]!.text)) break;
+		if (lineLevel(lines[i]!)) break;
 		own.push(lines[i]!);
 	}
 	return { headline: h, own };
@@ -63,24 +62,15 @@ export function sessionsOf(
 	if (!entry) return [];
 	const out: Session[] = [];
 	let drawer = false;
-	let block: string | null = null;
 	for (const line of entry.own) {
 		const text = line.text;
-		if (block) {
-			if (new RegExp(`^[ \\t]*#\\+end_${block}\\b`, 'i').test(text)) block = null;
-			continue;
-		}
+		if (line.block) continue;
 		if (drawer) {
 			if (DRAWER_END.test(text)) drawer = false;
 			continue;
 		}
 		if (DRAWER_START.test(text)) {
 			drawer = true;
-			continue;
-		}
-		const b = BLOCK_START.exec(text);
-		if (b) {
-			block = b[1]!;
 			continue;
 		}
 		if (PLANNING.test(text)) continue;

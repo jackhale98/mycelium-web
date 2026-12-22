@@ -16,7 +16,9 @@
 ///   %i            initial content (empty here: there is no selected region)
 ///   %%            a literal %
 
-import { detectEol, type Change } from './text';
+import { lineLevel } from './headline';
+import { shiftLevels } from './refile';
+import { detectEol, splitLines, type Change } from './text';
 import { formatTimestamp, makeTimestamp } from './timestamp';
 
 export type CaptureType = 'entry' | 'item' | 'checkitem' | 'plain';
@@ -276,17 +278,8 @@ function titleMatches(title: string, name: string): boolean {
 
 /** Shift an entry's headings so its top level becomes `level`. */
 function setLevel(entry: string, level: number): string {
-	const lines = entry.split('\n');
-	const levels = lines.map((l) => /^(\*+)[ \t]/.exec(l)?.[1]!.length ?? 0).filter(Boolean);
-	if (!levels.length) return entry;
-	const shift = level - Math.min(...levels);
-	if (!shift) return entry;
-	return lines
-		.map((l) => {
-			const m = /^(\*+)([ \t].*)$/.exec(l);
-			return m ? '*'.repeat(Math.max(1, m[1]!.length + shift)) + m[2] : l;
-		})
-		.join('\n');
+	const levels = splitLines(entry).map(lineLevel).filter(Boolean);
+	return levels.length ? shiftLevels(entry, level - Math.min(...levels)) : entry;
 }
 
 /**
@@ -309,7 +302,8 @@ export function insertCapture(
 		offset += l.length + 1;
 	}
 	const lineEnd = (i: number) => starts[i]! + lines[i]!.replace(/\r$/, '').length;
-	const level = (i: number) => /^(\*+)[ \t]/.exec(lines[i]!)?.[1]!.length ?? 0;
+	const split = splitLines(source);
+	const level = (i: number) => (split[i] ? lineLevel(split[i]) : 0);
 	const withEol = (s: string) => s.replace(/\r?\n/g, eol);
 	/** Insert after line `i` (after its text, before its line break). */
 	const after = (i: number, body: string): Change[] => [
@@ -335,8 +329,8 @@ export function insertCapture(
 		return after(lastText(-1, firstHeading), body);
 	}
 
-	const at = lines.findIndex((l) => {
-		const m = HEADLINE.exec(l);
+	const at = lines.findIndex((l, i) => {
+		const m = level(i) ? HEADLINE.exec(l) : null;
 		return !!m && titleMatches(m[2]!, options.heading!);
 	});
 	if (at === -1) {

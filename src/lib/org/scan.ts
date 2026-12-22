@@ -9,6 +9,7 @@
 
 import { parseTagList } from './keywords';
 import { effectiveKeywords } from './parse';
+import { parsePlanningLine, type Planning } from './planning';
 import { splitPropertyValues } from './properties';
 import {
 	fileCategory,
@@ -19,9 +20,8 @@ import {
 	type RoamNode,
 } from './roam';
 import { durationToMinutes } from './duration';
-import { escapeRegExp, splitLines } from './text';
-import { readTimestamp } from './timestamp';
-import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig, type OrgTimestamp } from './types';
+import { escapeRegExp, inLiteralBlock, splitLines } from './text';
+import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
 
 const HEADLINE_RE = /^(\*+)[ \t]+(.*)$/;
 const KEYWORD_RE = /^[ \t]*#\+([A-Za-z][\w-]*):[ \t]*(.*?)[ \t]*$/;
@@ -31,8 +31,6 @@ const DRAWER_END_RE = /^[ \t]*:END:[ \t]*$/i;
 const ANY_DRAWER_RE = /^[ \t]*:([\w-]+):[ \t]*$/;
 /** `:KEY: value`; keys may themselves contain colons (`:header-args:emacs-lisp:`). */
 const PROPERTY_RE = /^[ \t]*:(\S+?):(?:[ \t]+(.*?))?[ \t]*$/;
-const PLANNING_RE = /^[ \t]*(?:(?:SCHEDULED|DEADLINE|CLOSED):[ \t]*[<[][^>\]\n]*[>\]][ \t]*)+$/;
-const PLANNING_ENTRY_RE = /(SCHEDULED|DEADLINE|CLOSED):[ \t]*/g;
 const TAGS_RE = /(?:^|[ \t]+)(:(?:[\p{L}\p{N}_@#%]+:)+)[ \t]*$/u;
 const LINK_SOURCE = /\[\[((?:[^\]\\]|\\.)+)\](?:\[((?:[^\]]|\](?!\]))*)\])?\]/.source;
 /** For the link-collecting loop. Separate from `inlinePlain`'s copy: sharing a
@@ -113,7 +111,7 @@ function maskVerbatim(text: string): string {
  * fix) re-indexes everyone's notes once; the index-version test fails until
  * it's bumped.
  */
-export const INDEX_VERSION = 1;
+export const INDEX_VERSION = 2;
 
 /** Index one org file. Produces the same `FileIndex` as `indexFileTree`. */
 export function scanFile(
@@ -132,22 +130,11 @@ export function scanFile(
 
 	// Pass 1: file keywords outside blocks (org collects them from anywhere).
 	const fileKeywords = new Map<string, string>();
-	{
-		let blockEnd: RegExp | null = null;
-		for (const line of lines) {
-			if (blockEnd) {
-				if (blockEnd.test(line.text)) blockEnd = null;
-				continue;
-			}
-			const block = BLOCK_START_RE.exec(line.text);
-			if (block) {
-				blockEnd = new RegExp(`^[ \\t]*#\\+end_${escapeRegExp(block[1]!)}\\b`, 'i');
-				continue;
-			}
-			const kw = KEYWORD_RE.exec(line.text);
-			if (kw && !fileKeywords.has(kw[1]!.toUpperCase()))
-				fileKeywords.set(kw[1]!.toUpperCase(), kw[2]!);
-		}
+	for (const line of lines) {
+		if (line.block) continue;
+		const kw = KEYWORD_RE.exec(line.text);
+		if (kw && !fileKeywords.has(kw[1]!.toUpperCase()))
+			fileKeywords.set(kw[1]!.toUpperCase(), kw[2]!);
 	}
 
 	// File-level property drawer: first non-blank, non-comment content.
@@ -215,19 +202,22 @@ export function scanFile(
 		ownerId: string | null;
 		category: string;
 		top: number;
+		commented: boolean;
 	}[] = [];
 	const rootCategory = fileCategory(path, fileProps['CATEGORY'], fileKeywords.get('CATEGORY'));
 	const owner = () => stack.at(-1)?.ownerId ?? fileId;
 	const inheritedTags = () => stack.at(-1)?.tags ?? filetags;
 	const olp = () => stack.map((f) => f.title);
 
-	let blockEnd: RegExp | null = null;
 	// Lines before and inside the file drawer carry nothing else to index.
 	const start = fileDrawer ? fileDrawer.end : 0;
 
+	const clip = (raw: string) => (raw.length > MAX_CONTEXT ? `${raw.slice(0, MAX_CONTEXT)}…` : raw);
 	const contextFor = (index: number): string => {
 		const line = lines[index]!;
 		if (HEADLINE_RE.test(line.text)) return line.text.trim();
+		// A table row is its own context (and tables can be long: don't walk them).
+		if (/^[ \t]*\|/.test(line.text)) return clip(line.text.trim());
 		// Walk back to the start of the paragraph or list item.
 		let from = index;
 		while (from > 0) {
@@ -266,9 +256,7 @@ export function scanFile(
 				break;
 			to += 1;
 		}
-		let raw = source.slice(lines[from]!.from, lines[to]!.to).trim();
-		if (/^[ \t]*\|/.test(line.text)) raw = line.text.trim();
-		return raw.length > MAX_CONTEXT ? `${raw.slice(0, MAX_CONTEXT)}…` : raw;
+		return clip(source.slice(lines[from]!.from, lines[to]!.to).trim());
 	};
 
 	if (fileDrawer) collectPropertyLinks(i + 1, fileDrawer.end - 1);
@@ -277,9 +265,8 @@ export function scanFile(
 		const line = lines[n]!;
 		const t = line.text;
 
-		if (blockEnd) {
-			if (blockEnd.test(t)) blockEnd = null;
-			else text.push(t);
+		if (inLiteralBlock(line)) {
+			text.push(t);
 			continue;
 		}
 
@@ -299,7 +286,9 @@ export function scanFile(
 				priority = pr[1]!;
 				rest = rest.slice(pr[0].length);
 			}
-			rest = rest.replace(/^COMMENT(?=[ \t]|$)[ \t]*/, '');
+			const own = rest.replace(/^COMMENT(?=[ \t]|$)[ \t]*/, '');
+			const comment = own !== rest;
+			rest = own;
 			let ownTags: string[] = [];
 			const tm = TAGS_RE.exec(rest);
 			if (tm) {
@@ -310,20 +299,12 @@ export function scanFile(
 
 			// Planning on the next line, then a property drawer.
 			let k = n + 1;
-			let planning: Record<'SCHEDULED' | 'DEADLINE' | 'CLOSED', OrgTimestamp | null> = {
-				SCHEDULED: null,
-				DEADLINE: null,
-				CLOSED: null,
-			};
-			if (lines[k] && PLANNING_RE.test(lines[k]!.text)) {
-				const pt = lines[k]!.text;
-				PLANNING_ENTRY_RE.lastIndex = 0;
-				for (let m = PLANNING_ENTRY_RE.exec(pt); m; m = PLANNING_ENTRY_RE.exec(pt)) {
-					const read = readTimestamp(pt, m.index + m[0].length);
-					if (read) planning[m[1] as 'SCHEDULED'] = read.timestamp;
-				}
+			const planning: Planning = { SCHEDULED: null, DEADLINE: null, CLOSED: null };
+			const planned = lines[k] ? parsePlanningLine(lines[k]!) : null;
+			if (planned) {
+				for (const e of planned.entries) planning[e.kind] = e.timestamp;
 				k += 1;
-			} else planning = { SCHEDULED: null, DEADLINE: null, CLOSED: null };
+			}
 			const drawer = readDrawer(k);
 			const props = drawer?.props ?? {};
 
@@ -354,6 +335,7 @@ export function scanFile(
 			}
 			const category = props['CATEGORY']?.trim() || stack.at(-1)?.category || rootCategory;
 			const top = stack[0]?.top ?? line.from;
+			const commented = comment || (stack.at(-1)?.commented ?? false);
 			headlines.push({
 				pos: line.from,
 				level,
@@ -370,8 +352,17 @@ export function scanFile(
 				category,
 				effort: durationToMinutes(props['EFFORT']),
 				topPos: top,
+				commented,
 			});
-			stack.push({ level, title: htitle, tags, ownerId: id ?? parentOwner, category, top });
+			stack.push({
+				level,
+				title: htitle,
+				tags,
+				ownerId: id ?? parentOwner,
+				category,
+				top,
+				commented,
+			});
 			text.push(htitle);
 			collectLinks(n);
 			if (drawer) collectPropertyLinks(k + 1, drawer.end - 1);
@@ -379,14 +370,8 @@ export function scanFile(
 			continue;
 		}
 
-		const block = BLOCK_START_RE.exec(t);
-		if (block) {
-			blockEnd = new RegExp(`^[ \\t]*#\\+end_${escapeRegExp(block[1]!)}\\b`, 'i');
-			// Quote, verse, center and special blocks contain ordinary markup.
-			if (!/^(src|example|export|comment)$/i.test(block[1]!)) blockEnd = null;
-			continue;
-		}
-		if (/^[ \t]*#\+end_/i.test(t)) continue;
+		// Quote, verse, center and special blocks contain ordinary markup.
+		if (/^[ \t]*#\+(?:begin|end)_/i.test(t)) continue;
 		const keyword = KEYWORD_RE.exec(t);
 		if (keyword) {
 			// Links in keyword lines count, except `#+transclude:` (org-roam's defaults).

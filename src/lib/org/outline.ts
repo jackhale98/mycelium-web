@@ -2,6 +2,9 @@
 /// heading's subtree (to the next heading at its level or above), its own
 /// text (up to its first child), and its direct children.
 
+import { lineLevel } from './headline';
+import { splitLines } from './text';
+
 export interface OutlineHeading {
 	/** Start of the heading line. */
 	pos: number;
@@ -18,50 +21,35 @@ export interface OutlineHeading {
 	parent: number | null;
 }
 
-const HEADING = /^(\*+)[ \t]/;
-
-/** Every heading in `source`, in order (lines inside blocks don't count). */
+/** Every heading in `source`, in order (stars inside source and example blocks don't count). */
 export function outline(source: string): OutlineHeading[] {
 	const out: OutlineHeading[] = [];
 	const stack: number[] = [];
-	let block: string | null = null;
-	let at = 0;
-	while (at <= source.length) {
-		const nl = source.indexOf('\n', at);
-		const lineEnd = nl === -1 ? source.length : nl;
-		const line = source.slice(at, lineEnd);
-		if (block) {
-			if (new RegExp(`^[ \\t]*#\\+end_${block}\\b`, 'i').test(line)) block = null;
-		} else {
-			const b = /^[ \t]*#\+begin_(\w+)/i.exec(line);
-			const m = b ? null : HEADING.exec(line);
-			if (b) block = b[1]!;
-			else if (m) {
-				const level = m[1]!.length;
-				while (stack.length && out[stack[stack.length - 1]!]!.level >= level) {
-					out[stack.pop()!]!.end = at;
-				}
-				const parent = stack.length ? stack[stack.length - 1]! : null;
-				const index = out.length;
-				out.push({
-					pos: at,
-					lineEnd,
-					level,
-					end: source.length,
-					bodyEnd: source.length,
-					children: [],
-					parent,
-				});
-				if (parent !== null) {
-					const p = out[parent]!;
-					if (!p.children.length) p.bodyEnd = at;
-					p.children.push(index);
-				}
-				stack.push(index);
-			}
+	for (const line of splitLines(source)) {
+		const level = lineLevel(line);
+		if (!level) continue;
+		const at = line.from;
+		while (stack.length && out[stack[stack.length - 1]!]!.level >= level) {
+			out[stack.pop()!]!.end = at;
 		}
-		if (nl === -1) break;
-		at = nl + 1;
+		const parent = stack.length ? stack[stack.length - 1]! : null;
+		const index = out.length;
+		out.push({
+			pos: at,
+			// Before the newline itself: a carriage return belongs to the line.
+			lineEnd: line.eol ? line.end - 1 : line.end,
+			level,
+			end: source.length,
+			bodyEnd: source.length,
+			children: [],
+			parent,
+		});
+		if (parent !== null) {
+			const p = out[parent]!;
+			if (!p.children.length) p.bodyEnd = at;
+			p.children.push(index);
+		}
+		stack.push(index);
 	}
 	for (const h of out) if (!h.children.length) h.bodyEnd = h.end;
 	return out;

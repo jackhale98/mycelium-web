@@ -3,7 +3,7 @@
 /// (`<<target>>`) and radio targets (`<<<radio>>>`), resolved as `ol.el`'s
 /// `org-link-search` does, and file paths relative to the linking file.
 
-import { scanHeadline } from './headline';
+import { lineLevel, scanHeadline } from './headline';
 import { splitLines } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
 
@@ -129,7 +129,7 @@ export function findSearchTarget(
 			);
 			let heading: number | null = null;
 			for (const line of lines) {
-				if (/^\*+[ \t]/.test(line.text)) heading = line.from;
+				if (lineLevel(line)) heading = line.from;
 				if (re.test(line.text)) return heading ?? line.from;
 			}
 			return null;

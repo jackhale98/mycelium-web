@@ -23,10 +23,90 @@ export interface Line {
 	text: string;
 	/** `'\n'`, `'\r\n'` or `''` for a final line without a terminator. */
 	eol: string;
+	/** Name (lower case) of the innermost `#+begin_…` block whose contents hold this line. */
+	block?: string;
 }
 
-/** Split `source` into lines, keeping exact offsets and terminators. */
+/** The last few sources split, newest first: the agenda asks about every entry of a file in turn. */
+const splitCache: { source: string; lines: Line[] }[] = [];
+const SPLIT_CACHE = 4;
+
+/**
+ * Split `source` into lines, keeping exact offsets and terminators, and
+ * noting which lines sit inside a block. The result is shared: don't change it.
+ */
 export function splitLines(source: string): Line[] {
+	const hit = splitCache.findIndex((c) => c.source === source);
+	if (hit !== -1) {
+		if (hit > 0) splitCache.unshift(...splitCache.splice(hit, 1));
+		return splitCache[0]!.lines;
+	}
+	const lines = readLines(source);
+	if (/#\+begin_/i.test(source)) markBlocks(lines);
+	splitCache.unshift({ source, lines });
+	splitCache.length = Math.min(splitCache.length, SPLIT_CACHE);
+	return lines;
+}
+
+const BLOCK_BEGIN_RE = /^[ \t]*#\+begin_(\S+)/i;
+const BLOCK_END_RE = /^[ \t]*#\+end_(\S+)/i;
+
+/** Blocks whose contents are taken as they are: no headings, planning or drawers in them. */
+const LITERAL_BLOCKS = new Set(['src', 'example', 'export', 'comment']);
+
+/** Is the line inside a source, example, export or comment block? */
+export function inLiteralBlock(line: Line): boolean {
+	return line.block !== undefined && LITERAL_BLOCKS.has(line.block);
+}
+
+/**
+ * Note the block each line is in. Every reader and edit takes headings from
+ * here, so they always agree on where an entry ends.
+ *
+ * A `#+begin_` without an end is only text, and never hides what follows it.
+ * The end has to come before the next heading; for literal blocks a line of
+ * stars isn't taken for a heading while the block could still be closed: only
+ * a second `#+begin_` of the same name after it shows the end belongs there.
+ * (Org itself reads any line of stars as a heading, and escapes it with a
+ * comma; files written elsewhere often don't, and must not be cut in two.)
+ */
+function markBlocks(lines: readonly Line[]): void {
+	/** Names with no end left in the file. */
+	const endless = new Set<string>();
+	const closes = (start: number, name: string): boolean => {
+		if (endless.has(name)) return false;
+		let stars = false;
+		for (let i = start + 1; i < lines.length; i += 1) {
+			const text = lines[i]!.text;
+			if (/^\*+[ \t]/.test(text)) {
+				if (!LITERAL_BLOCKS.has(name)) return false;
+				stars = true;
+				continue;
+			}
+			if (BLOCK_END_RE.exec(text)?.[1]!.toLowerCase() === name) return true;
+			if (stars && BLOCK_BEGIN_RE.exec(text)?.[1]!.toLowerCase() === name) return false;
+		}
+		endless.add(name);
+		return false;
+	};
+	const open: string[] = [];
+	for (const line of lines) {
+		const inner = open[open.length - 1];
+		if (inner !== undefined) {
+			if (BLOCK_END_RE.exec(line.text)?.[1]!.toLowerCase() === inner) {
+				open.pop();
+				if (open.length) line.block = open[open.length - 1]!;
+				continue;
+			}
+			line.block = inner;
+			if (LITERAL_BLOCKS.has(inner)) continue;
+		}
+		const name = BLOCK_BEGIN_RE.exec(line.text)?.[1]!.toLowerCase();
+		if (name !== undefined && closes(line.index, name)) open.push(name);
+	}
+}
+
+function readLines(source: string): Line[] {
 	const lines: Line[] = [];
 	let from = 0;
 	let index = 0;
@@ -163,6 +243,14 @@ export function indentWidth(text: string): number {
 		else break;
 	}
 	return width;
+}
+
+/**
+ * Lower case with every offset kept, for finding words and pointing back at
+ * the text: `toLowerCase` alone makes the Turkish `İ` two characters.
+ */
+export function foldCase(text: string): string {
+	return text.replaceAll('İ', 'i').toLowerCase();
 }
 
 export function escapeRegExp(text: string): string {

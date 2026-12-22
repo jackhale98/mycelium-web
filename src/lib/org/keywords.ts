@@ -22,17 +22,8 @@ export function scanFileKeywords(
 	lines: readonly Line[] = splitLines(source),
 ): FileKeyword[] {
 	const out: FileKeyword[] = [];
-	let blockEnd: RegExp | null = null;
 	for (const line of lines) {
-		if (blockEnd) {
-			if (blockEnd.test(line.text)) blockEnd = null;
-			continue;
-		}
-		const block = BLOCK_START_RE.exec(line.text);
-		if (block) {
-			blockEnd = new RegExp(`^[ \\t]*#\\+end_${block[1]!.replace(/[^\w-]/g, '')}\\b`, 'i');
-			continue;
-		}
+		if (line.block) continue;
 		const m = KEYWORD_RE.exec(line.text);
 		if (!m) continue;
 		const value = m[4] ?? '';
@@ -214,6 +205,24 @@ export function parseTodoLine(value: string): KeywordSequence {
 		return { todo: all.slice(0, -1), done: all.slice(-1) };
 	}
 	return { todo: states(words.slice(0, bar)), done: states(words.slice(bar + 1)) };
+}
+
+/**
+ * The first state of the sequence `keyword` belongs to (`BUG` and `FIXED` in
+ * `#+TODO: REPORT BUG | FIXED` start at `REPORT`): the file's own sequences,
+ * or the vault's when it has none. `null` when no sequence is known to hold it.
+ */
+export function sequenceStart(
+	source: string,
+	keyword: string,
+	config: KeywordConfig,
+): string | null {
+	const own = scanFileKeywords(source)
+		.filter((k) => /^(?:SEQ_|TYP_)?TODO$/.test(k.key))
+		.map((k) => parseTodoLine(k.value));
+	const all = own.length ? own : (config.sequences ?? []);
+	const holds = (s: KeywordSequence) => [...s.todo, ...s.done].some((x) => x.name === keyword);
+	return all.find(holds)?.todo[0]?.name ?? null;
 }
 
 function formatState(s: KeywordState): string {

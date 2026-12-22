@@ -15,17 +15,11 @@
 ///   `CLOCK: => 1:30` counts as written; running clocks don't count.
 
 import { dayNameFor } from './date';
-import {
-	headlineLevel,
-	owningHeadline,
-	scanHeadline,
-	subtreeEnd,
-	type HeadlineScan,
-} from './headline';
+import { lineLevel, owningHeadline, scanHeadline, subtreeEnd, type HeadlineScan } from './headline';
 import { entryEnd } from './log';
 import { findPlanning } from './planning';
 import { findPropertyDrawer, getProperties } from './properties';
-import { splitLines, type Change, type Line } from './text';
+import { lineAt, splitLines, type Change, type Line } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
 
 export interface ClockTime {
@@ -102,34 +96,19 @@ function parseClock(line: Line): ClockLine | null {
 	};
 }
 
-const BLOCK_START = /^[ \t]*#\+begin_/i;
-const BLOCK_END = /^[ \t]*#\+end_/i;
-
 /** CLOCK lines between two line indexes, skipping source and example blocks. */
 function clocksIn(lines: readonly Line[], from: number, to: number): ClockLine[] {
 	const out: ClockLine[] = [];
-	let inBlock = false;
 	for (let i = from; i < to; i += 1) {
-		const text = lines[i]!.text;
-		if (inBlock) {
-			if (BLOCK_END.test(text)) inBlock = false;
-			continue;
-		}
-		if (BLOCK_START.test(text)) {
-			inBlock = true;
-			continue;
-		}
+		if (lines[i]!.block) continue;
 		const c = parseClock(lines[i]!);
 		if (c) out.push(c);
 	}
 	return out;
 }
 
-const indexAt = (lines: readonly Line[], offset: number) => {
-	let i = lines.findIndex((l) => l.end > offset);
-	if (i === -1) i = lines.length;
-	return i;
-};
+const indexAt = (lines: readonly Line[], offset: number) =>
+	offset < (lines.at(-1)?.end ?? 0) ? lineAt(lines, offset)!.index : lines.length;
 
 /** The entry's own CLOCK lines (heading to next heading of any level). */
 export function entryClocks(
@@ -185,7 +164,7 @@ export function clockDrawerName(
 		const level = h.level;
 		let parent: HeadlineScan | null = null;
 		for (let i = h.line.index - 1; i >= 0; i -= 1) {
-			const l = headlineLevel(lines[i]!.text);
+			const l = lineLevel(lines[i]!);
 			if (l > 0 && l < level) {
 				parent = scanHeadline(lines[i]!, config);
 				break;
@@ -227,18 +206,9 @@ export function clockIn(
 	// An existing drawer of that name: new clock at its top.
 	if (drawer) {
 		const re = new RegExp(`^([ \\t]*):${drawer.replace(/[^\w-]/g, '')}:[ \\t]*$`, 'i');
-		let inBlock = false;
 		for (let i = h.line.index + 1; i < end; i += 1) {
-			const text = lines[i]!.text;
-			if (inBlock) {
-				if (BLOCK_END.test(text)) inBlock = false;
-				continue;
-			}
-			if (BLOCK_START.test(text)) {
-				inBlock = true;
-				continue;
-			}
-			const m = re.exec(text);
+			if (lines[i]!.block) continue;
+			const m = re.exec(lines[i]!.text);
 			if (m) {
 				const at = lines[i]!.end;
 				return [{ from: at, to: at, insert: `${m[1]}CLOCK: ${stamp}${lines[i]!.eol || eol}` }];
