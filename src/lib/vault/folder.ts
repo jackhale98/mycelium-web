@@ -248,7 +248,9 @@ export class FolderWorkspace {
 	async readText(path: string): Promise<string | null> {
 		const file = await this.#file(path);
 		if (!file) return null;
-		const { text } = await decoded(file);
+		const { text, unreadable } = await decoded(file);
+		if (unreadable) this.unreadable.add(path);
+		else this.unreadable.delete(path);
 		this.#disk.set(path, text);
 		return text;
 	}

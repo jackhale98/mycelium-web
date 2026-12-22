@@ -216,8 +216,13 @@ export class Workspace {
 	}
 
 	/** A text file outside the vault's notes (an archive file), or `null`. */
-	readText(path: string): Promise<string | null> {
-		return this.repo.readWorking(path);
+	async readText(path: string): Promise<string | null> {
+		const bytes = await this.repo.readWorkingBytes(path);
+		if (!bytes) return null;
+		const { text, unreadable } = decodeText(bytes);
+		if (unreadable) this.unreadable.add(path);
+		else this.unreadable.delete(path);
+		return text;
 	}
 
 	/** A file's bytes (attachments, images), or `null` if it isn't there. */
