@@ -96,3 +96,15 @@ describe('cells in a line', () => {
 		expect(fieldStart(line, 2)).toBeNull();
 	});
 });
+
+describe('line endings', () => {
+	it('keeps a CRLF file’s own when aligning', () => {
+		const src = 'Text\r\n| a|b |\r\n|--+--|\r\n| 1|22 |\r\nMore\r\n';
+		const out = applyChanges(src, [alignTableAt(src, src.indexOf('|'))!]);
+		expect(out).toBe('Text\r\n| a |  b |\r\n|---+----|\r\n| 1 | 22 |\r\nMore\r\n');
+		expect(alignTableAt(out, out.indexOf('|'))).toBeNull();
+		expect(formatTable(tableAt(out, out.indexOf('|'))!.rows, '', '\r\n')).toBe(
+			out.slice(out.indexOf('|'), out.indexOf('\r\nMore')),
+		);
+	});
+});
