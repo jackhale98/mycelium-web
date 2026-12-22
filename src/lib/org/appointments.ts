@@ -6,6 +6,8 @@
 /// every month, or of one, with an optional time.
 
 import { addDays } from './date';
+import { lineLevel } from './headline';
+import { inLiteralBlock, splitLines } from './text';
 import { readTimestamp } from './timestamp';
 import type { OrgTimestamp } from './types';
 
@@ -88,11 +90,9 @@ function floatsIn(text: string): Appointment[] {
 	return out;
 }
 
-const HEADLINE = /^\*+[ \t]/;
 const PLANNING = /^[ \t]*(?:SCHEDULED|DEADLINE|CLOSED):/;
 const DRAWER_START = /^[ \t]*:[\w-]+:[ \t]*$/;
 const DRAWER_END = /^[ \t]*:END:[ \t]*$/i;
-const BLOCK_START = /^[ \t]*#\+begin_(src|example|export|comment)\b/i;
 
 function stampsIn(text: string): Appointment[] {
 	const out: Appointment[] = [];
@@ -119,18 +119,11 @@ export function appointmentsIn(source: string): Map<number, Appointment[]> {
 	if (!source.includes('<')) return out;
 	let heading = -1;
 	let drawer = false;
-	let block: RegExp | null = null;
-	let offset = 0;
-	for (const raw of source.split('\n')) {
-		const line = raw.replace(/\r$/, '');
-		const at = offset;
-		offset += raw.length + 1;
-		if (block) {
-			if (block.test(line)) block = null;
-			continue;
-		}
-		if (HEADLINE.test(line)) {
-			heading = at;
+	for (const at of splitLines(source)) {
+		if (inLiteralBlock(at)) continue;
+		const line = at.text;
+		if (lineLevel(at) > 0) {
+			heading = at.from;
 			drawer = false;
 		} else if (heading === -1) continue;
 		else if (drawer) {
@@ -140,13 +133,6 @@ export function appointmentsIn(source: string): Map<number, Appointment[]> {
 			drawer = true;
 			continue;
 		} else if (PLANNING.test(line)) continue;
-		else {
-			const b = BLOCK_START.exec(line);
-			if (b) {
-				block = new RegExp(`^[ \\t]*#\\+end_${b[1]}\\b`, 'i');
-				continue;
-			}
-		}
 		if (!line.includes('<')) continue;
 		const found = [...stampsIn(line), ...(line.includes('<%%') ? floatsIn(line) : [])];
 		if (found.length) out.set(heading, [...(out.get(heading) ?? []), ...found]);

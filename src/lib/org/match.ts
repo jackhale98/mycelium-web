@@ -137,7 +137,14 @@ function splitTop(s: string, sep: string): string[] {
 		if (c === '"') quoted = !quoted;
 		else if (!quoted && c === '{') depth++;
 		else if (!quoted && c === '}') depth--;
-		else if (!quoted && depth === 0 && c === sep && s[i - 1] !== '\\') {
+		else if (
+			!quoted &&
+			depth === 0 &&
+			c === sep &&
+			s[i - 1] !== '\\' &&
+			// `/=` is "not equal", not the start of the TODO part.
+			!(sep === '/' && s[i + 1] === '=')
+		) {
 			out.push(s.slice(start, i));
 			start = i + 1;
 		}
@@ -228,6 +235,11 @@ function compare<T extends number | string>(a: T, op: Op, b: T): boolean {
 	}
 }
 
+/** Emacs's `string-to-number`: the number a text starts with (`3:00` → 3, `30min` → 30), else 0. */
+function leadingNumber(text: string): number {
+	return Number(/^\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))/.exec(text)?.[1] ?? 0);
+}
+
 function property(name: string, e: MatchEntry, ctx: MatchContext): string | null {
 	const ts = (t: OrgTimestamp | null) => t?.raw ?? null;
 	switch (name) {
@@ -269,7 +281,7 @@ function termMatches(t: MatchTerm, e: MatchEntry, ctx: MatchContext, todoPart: b
 			const v = raw ?? '';
 			const value = t.value;
 			if (value.type === 'regexp') hit = (t.op === '<>') !== value.value.test(v);
-			else if (value.type === 'number') hit = compare(Number(v) || 0, t.op, value.value);
+			else if (value.type === 'number') hit = compare(leadingNumber(v), t.op, value.value);
 			else if (value.type === 'date') {
 				const a = /<([^>]+)>|\[([^\]]+)\]/.exec(v);
 				const left = a ? resolveDate(a[1] ?? a[2]!, ctx) : null;

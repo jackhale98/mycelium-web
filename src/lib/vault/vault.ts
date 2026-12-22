@@ -3,6 +3,7 @@
 /// the bundled demo and (later) a git checkout indexed in IndexedDB.
 
 import {
+	agendaSkips,
 	indexFile,
 	type FileIndex,
 	type HeadlineEntry,
@@ -193,13 +194,13 @@ export class Vault {
 		return nodes.find((n) => n.level === 0) ?? nodes[0];
 	}
 
-	/** Every headline carrying a TODO keyword or planning date. */
+	/** Every headline carrying a TODO keyword or planning date (COMMENT and archived trees left out). */
 	agenda(): AgendaItem[] {
 		const items: AgendaItem[] = [];
 		for (const file of this.files.values()) {
 			if (file.index.excluded) continue;
 			for (const h of file.index.headlines) {
-				if (!h.todo && !h.scheduled && !h.deadline) continue;
+				if ((!h.todo && !h.scheduled && !h.deadline) || agendaSkips(h)) continue;
 				items.push({
 					...h,
 					file: file.path,

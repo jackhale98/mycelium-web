@@ -13,7 +13,7 @@
 /// - `:lines A-B` (inclusive), `:end "text"`, `:src lang` for any text file.
 
 import { findSearchTarget, parseSearchOption } from './links';
-import { owningHeadline, subtreeEnd } from './headline';
+import { lineLevel, owningHeadline, subtreeEnd } from './headline';
 import { shiftLevels } from './refile';
 import { splitLines } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
@@ -63,16 +63,10 @@ const DRAWER_END = /^[ \t]*:END:[ \t]*$/i;
 function filterElements(text: string, exclude: readonly string[]): string {
 	const out: string[] = [];
 	let drawer: string | null = null;
-	let block = false;
-	for (const line of text.split(/(?<=\n)/)) {
-		const bare = line.replace(/\r?\n$/, '');
-		if (block) {
-			if (/^[ \t]*#\+end_/i.test(bare)) block = false;
-			out.push(line);
-			continue;
-		}
-		if (/^[ \t]*#\+begin_/i.test(bare)) {
-			block = true;
+	for (const l of splitLines(text)) {
+		const line = text.slice(l.from, l.end);
+		const bare = l.text;
+		if (l.block) {
 			out.push(line);
 			continue;
 		}
@@ -103,14 +97,9 @@ function elementAround(source: string, offset: number): string {
 	let i = lines.findIndex((l) => l.end > offset);
 	if (i === -1) return '';
 	let start = i;
-	while (start > 0 && lines[start - 1]!.text.trim() && !/^\*+[ \t]/.test(lines[start]!.text))
-		start -= 1;
+	while (start > 0 && lines[start - 1]!.text.trim() && !lineLevel(lines[start]!)) start -= 1;
 	let end = i;
-	while (
-		end + 1 < lines.length &&
-		lines[end + 1]!.text.trim() &&
-		!/^\*+[ \t]/.test(lines[end + 1]!.text)
-	)
+	while (end + 1 < lines.length && lines[end + 1]!.text.trim() && !lineLevel(lines[end + 1]!))
 		end += 1;
 	return source.slice(lines[start]!.from, lines[end]!.end);
 }
@@ -159,23 +148,19 @@ export function transcludedText(
 	if (!options.org) return text;
 
 	text = filterElements(text, opts.exclude);
-	if (opts.noFirstHeading) text = text.replace(/^\*+[ \t][^\n]*\n?/m, '');
+	if (opts.noFirstHeading) {
+		const first = splitLines(text).find((l) => lineLevel(l));
+		if (first) text = text.slice(0, first.from) + text.slice(first.end);
+	}
 	if (opts.onlyContents) {
-		let block = false;
-		text = text
-			.split(/(?<=\n)/)
-			.filter((line) => {
-				if (block) {
-					if (/^[ \t]*#\+end_/i.test(line)) block = false;
-					return true;
-				}
-				if (/^[ \t]*#\+begin_/i.test(line)) block = true;
-				return !/^\*+[ \t]/.test(line);
-			})
+		const all = text;
+		text = splitLines(all)
+			.filter((l) => !lineLevel(l))
+			.map((l) => all.slice(l.from, l.end))
 			.join('');
 	}
 	if (opts.level !== null) {
-		const top = /^(\*+)[ \t]/m.exec(text)?.[1]!.length;
+		const top = splitLines(text).map(lineLevel).find(Boolean);
 		const want = opts.level === 'auto' ? (options.hostLevel ?? 0) + 1 : opts.level;
 		if (top) text = shiftLevels(text, want - top);
 	}

@@ -1,5 +1,6 @@
 import {
 	addDays,
+	agendaSkips,
 	appointmentsIn,
 	floatDates,
 	headingTime,
@@ -10,6 +11,7 @@ import {
 	parseMatch,
 	timestampDates,
 	type Appointment,
+	type OrgTimestamp,
 } from '$lib/org';
 import type { AgendaItem, Vault } from '$lib/vault/vault';
 
@@ -20,6 +22,43 @@ export interface AgendaGroups {
 	later: AgendaItem[];
 	unscheduled: AgendaItem[];
 	done: AgendaItem[];
+}
+
+/** The planning date that puts an item where it is in the agenda. */
+export interface AgendaStamp {
+	kind: 'SCHEDULED' | 'DEADLINE';
+	ts: OrgTimestamp;
+}
+
+/**
+ * Which of an item's two dates counts today: a deadline that's here or past,
+ * else a schedule that is, else whichever comes first. For a list of another
+ * day (`day`), the one that falls on it. Groups, order and the date shown all
+ * come from this, so an item always shows why it's where it is.
+ */
+export function agendaStamp(
+	item: Pick<AgendaItem, 'scheduled' | 'deadline'>,
+	today: string,
+	day: string = today,
+): AgendaStamp | null {
+	const both: AgendaStamp[] = [];
+	if (item.deadline) both.push({ kind: 'DEADLINE', ts: item.deadline });
+	if (item.scheduled) both.push({ kind: 'SCHEDULED', ts: item.scheduled });
+	const here =
+		day !== today && both.find((s) => s.ts.active && timestampDates(s.ts, day, day).length > 0);
+	if (here) return here;
+	const reached = both.find((s) => s.ts.date <= today);
+	return reached ?? both.sort((a, b) => a.ts.date.localeCompare(b.ts.date))[0] ?? null;
+}
+
+/** The stamp giving an item a time on `day`: the one shown, or else its other date. */
+export function timedStamp(
+	item: Pick<AgendaItem, 'scheduled' | 'deadline'>,
+	today: string,
+	day: string = today,
+): OrgTimestamp | null {
+	const all = [agendaStamp(item, today, day)?.ts, item.scheduled, item.deadline];
+	return all.find((ts) => ts?.date === day && ts.time) ?? null;
 }
 
 const PRIORITY_ORDER = (p: string | null) => (p ? p.charCodeAt(0) : 1000);
@@ -46,7 +85,7 @@ export function groupAgenda(
 			groups.done.push(item);
 			continue;
 		}
-		const due = item.deadline ?? item.scheduled;
+		const due = agendaStamp(item, today)?.ts;
 		// Habits are shown on today's agenda only (org-habit-show-habits-only-for-today),
 		// however late: their graph shows how late.
 		if (item.scheduled && itemIsHabit(vault, item)) {
@@ -60,11 +99,11 @@ export function groupAgenda(
 		else if (due.date <= end) groups.upcoming.push(item);
 		else groups.later.push(item);
 	}
-	const time = (i: AgendaItem) => (i.deadline ?? i.scheduled)?.time ?? '99:99';
+	const date = (i: AgendaItem) => agendaStamp(i, today)?.ts.date ?? '';
+	const time = (i: AgendaItem) =>
+		(timedStamp(i, today) ?? agendaStamp(i, today)?.ts)?.time?.padStart(5, '0') ?? '99:99';
 	const byDate = (a: AgendaItem, b: AgendaItem) =>
-		((a.deadline ?? a.scheduled)?.date ?? '').localeCompare(
-			(b.deadline ?? b.scheduled)?.date ?? '',
-		) ||
+		date(a).localeCompare(date(b)) ||
 		time(a).localeCompare(time(b)) ||
 		PRIORITY_ORDER(a.priority) - PRIORITY_ORDER(b.priority);
 	for (const list of [groups.overdue, groups.today, groups.upcoming, groups.later])
@@ -141,26 +180,28 @@ export function agendaDays(
 		placed.set(key, seen);
 		if (seen.has(date)) return false;
 		seen.add(date);
-		byDate.get(date)?.items.push({ item, time: time ?? '99:99' });
+		byDate.get(date)?.items.push({ item, time: time?.padStart(5, '0') ?? '99:99' });
 		return true;
 	};
 	for (const item of vault.agenda()) {
 		if (!keep(item) || vault.isDone(item.todo, item.file)) continue;
-		// Habits show on today only (org-habit-show-habits-only-for-today).
-		const habit = !!item.scheduled && itemIsHabit(vault, item);
+		// Habits show on today only, however late (org-habit-show-habits-only-for-today).
+		if (item.scheduled && itemIsHabit(vault, item)) {
+			if (item.scheduled.active && item.scheduled.date <= today)
+				place(item, today, item.scheduled.time);
+			continue;
+		}
 		let onToday = false;
 		for (const ts of [item.scheduled, item.deadline]) {
 			if (!ts?.active) continue;
 			for (const date of timestampDates(ts, start, end)) {
-				if (habit && date !== today) continue;
 				// Before today, a repeat is only where it's written: missed repeats aren't entries.
 				if (date < today && date !== ts.date) continue;
 				if (place(item, date, ts.time) && date === today) onToday = true;
 			}
 		}
-		const due = item.deadline ?? item.scheduled;
-		if (byDate.has(today) && due && due.date < today && !onToday && !habit)
-			place(item, today, null);
+		const late = [item.scheduled, item.deadline].some((ts) => ts && ts.date < today);
+		if (byDate.has(today) && late && !onToday) place(item, today, null);
 	}
 	// Appointments: active timestamps in entries' text.
 	for (const file of vault.files.values()) {
@@ -169,7 +210,7 @@ export function agendaDays(
 		if (!found.size) continue;
 		for (const h of file.index.headlines) {
 			const list = found.get(h.pos);
-			if (!list) continue;
+			if (!list || agendaSkips(h)) continue;
 			const item: AgendaItem = {
 				...h,
 				file: file.path,
@@ -280,6 +321,7 @@ export function stuckProjects(
 		if (file.index.excluded) continue;
 		const hs = file.index.headlines;
 		hs.forEach((h, i) => {
+			if (agendaSkips(h)) return;
 			const ok = matches(
 				matcher,
 				{ ...h, file: file.path },

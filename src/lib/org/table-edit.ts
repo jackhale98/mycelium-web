@@ -13,7 +13,7 @@
 /// the first line's indentation is used for every line.
 
 import type { TableRow } from './table';
-import { splitLines, type Change } from './text';
+import { detectEol, splitLines, type Change } from './text';
 
 export interface TableBlock {
 	/** Offset of the table's first line, and of the end of its last line (before the newline). */
@@ -122,8 +122,11 @@ export function tableColumns(rows: readonly TableRow[]): {
 	return { widths, align };
 }
 
-/** The table's lines, aligned (`org-table-align`), without a final newline. */
-export function formatTable(rows: readonly TableRow[], indent = ''): string {
+/**
+ * The table's lines, aligned (`org-table-align`), without a final newline.
+ * `eol` is what goes between them: the file's own line ending.
+ */
+export function formatTable(rows: readonly TableRow[], indent = '', eol = '\n'): string {
 	if (!rows.length) return '';
 	const { widths, align } = tableColumns(rows);
 	const rule = widths.map((w) => '-'.repeat(w + 2)).join('+');
@@ -139,14 +142,14 @@ export function formatTable(rows: readonly TableRow[], indent = ''): string {
 			});
 			return `${indent}|${fields.join('|')}|`;
 		})
-		.join('\n');
+		.join(eol);
 }
 
 /** Realign the table at `offset`; `null` when there's no table or nothing changes. */
 export function alignTableAt(source: string, offset: number): Change | null {
 	const t = tableAt(source, offset);
 	if (!t) return null;
-	const text = formatTable(t.rows, t.indent);
+	const text = formatTable(t.rows, t.indent, detectEol(source));
 	return text === source.slice(t.from, t.to) ? null : { from: t.from, to: t.to, insert: text };
 }
 

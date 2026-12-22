@@ -4,7 +4,7 @@
 /// edit replaces only the component it targets. Changing a keyword never
 /// touches the title's spacing, and retagging keeps right-aligned tags aligned.
 
-import { escapeRegExp, lineAt, splitLines, type Change, type Line } from './text';
+import { escapeRegExp, inLiteralBlock, lineAt, splitLines, type Change, type Line } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig, type Span } from './types';
 
 const TAG_RE = /^[\p{L}\p{N}_@#%]+$/u;
@@ -59,6 +59,15 @@ export function headlineLevel(text: string): number {
 	return isHeadlineText(text) ? /^\*+/.exec(text)![0].length : 0;
 }
 
+/**
+ * The level of the headline on `line`, 0 for any other line: stars inside a
+ * source or example block are its text. Every walk over a file's headings uses
+ * this, so edits and the index agree on where entries begin and end.
+ */
+export function lineLevel(line: Line): number {
+	return inLiteralBlock(line) ? 0 : headlineLevel(line.text);
+}
+
 export function isValidTag(tag: string): boolean {
 	return TAG_RE.test(tag);
 }
@@ -86,7 +95,7 @@ export function scanHeadline(
 	config: KeywordConfig = DEFAULT_KEYWORD_CONFIG,
 ): HeadlineScan | null {
 	const m = /^(\*+)[ \t]+/.exec(line.text);
-	if (!m) return null;
+	if (!m || inLiteralBlock(line)) return null;
 	const base = line.from;
 	const level = m[1]!.length;
 	let pos = m[0].length;
@@ -182,7 +191,7 @@ export function owningHeadline(
 /** Offset of the first line after the headline's subtree. */
 export function subtreeEnd(lines: readonly Line[], headline: HeadlineScan): number {
 	for (let i = headline.line.index + 1; i < lines.length; i += 1) {
-		const level = headlineLevel(lines[i]!.text);
+		const level = lineLevel(lines[i]!);
 		if (level > 0 && level <= headline.level) return lines[i]!.from;
 	}
 	return lines.length > 0 ? lines[lines.length - 1]!.end : 0;

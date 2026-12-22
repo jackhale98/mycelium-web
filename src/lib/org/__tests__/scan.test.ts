@@ -189,3 +189,16 @@ describe('agenda fields', () => {
 		expect(scanFile('notes/house.org', '* TODO x\n').headlines[0]!.category).toBe('house');
 	});
 });
+
+describe('a long table of links', () => {
+	it('is indexed row by row', () => {
+		const rows = Array.from({ length: 8000 }, (_, i) => `| [[id:n${i}][Note ${i}]] | text |`);
+		const source = `:PROPERTIES:\n:ID: a\n:END:\n${rows.join('\n')}\n`;
+		const start = performance.now();
+		const { links } = scanFile('a.org', source);
+		// Took over three seconds when each link walked back over the whole table.
+		expect(performance.now() - start).toBeLessThan(1000);
+		expect(links).toHaveLength(8000);
+		expect(links[7999]!.context).toBe(rows[7999]);
+	});
+});

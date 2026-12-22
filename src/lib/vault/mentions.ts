@@ -9,7 +9,14 @@
 /// ecology" over "Forest"); a trailing "s" still matches ("networks" for
 /// "network").
 
-import type { Change, RoamNode } from '$lib/org';
+import {
+	foldCase,
+	inLiteralBlock,
+	lineLevel,
+	splitLines,
+	type Change,
+	type RoamNode,
+} from '$lib/org';
 
 export interface Mention {
 	/** Where the words are in the source. */
@@ -63,7 +70,7 @@ export function mentionMatcher(targets: Iterable<MentionTarget>): Matcher {
 	let size = 0;
 	for (const t of targets) {
 		for (const name of [t.title, ...t.aliases]) {
-			const term = name.toLowerCase().trim();
+			const term = foldCase(name).trim();
 			if (term.length < MIN_TERM || !/\p{L}/u.test(term)) continue;
 			const words = [...term.matchAll(WORD)];
 			// Titles starting with punctuation can't be told from the text around them.
@@ -91,7 +98,6 @@ export function mentionMatcher(targets: Iterable<MentionTarget>): Matcher {
 	return { root, size };
 }
 
-const HEADLINE = /^\*+\s/;
 const LINE_SKIP = [
 	/^\s*#\+/, // keyword (#+title, #+begin_…)
 	/^\s*#(?:\s|$)/, // comment
@@ -100,9 +106,8 @@ const LINE_SKIP = [
 ];
 const DRAWER_START = /^\s*:[\w-]+:\s*$/;
 const DRAWER_END = /^\s*:END:\s*$/i;
-const BLOCK_START = /^\s*#\+begin_(\w+)/i;
-/** Blocks whose contents aren't prose (quotes, verses and centred text are). */
-const CODE_BLOCKS = new Set(['src', 'example', 'export', 'comment']);
+/** Where a paragraph ends, right after a newline: a blank line or a headline. */
+const PARAGRAPH_END = /[ \t\r]*(?:\n|$)|\*+[ \t]/y;
 const INLINE_SKIP = [
 	/<\d{4}-\d\d-\d\d[^>\n]*>/g, // active timestamp
 	/\[\d{4}-\d\d-\d\d[^\]\n]*\]/g, // inactive (also inside brackets, below)
@@ -121,28 +126,19 @@ export function skippedRanges(
 	const skipHeadlines = options.headlines ?? true;
 	const out: [number, number][] = [];
 	// Whole lines.
-	let offset = 0;
-	let block: string | null = null;
 	let drawer = false;
-	for (const raw of source.split('\n')) {
-		const start = offset;
-		const end = offset + raw.length;
-		offset = end + 1;
-		const line = raw.replace(/\r$/, '');
-		if (block) {
+	for (const row of splitLines(source)) {
+		const { from: start, to: end, text: line } = row;
+		// Source and example blocks; quotes, verses and centred text are prose.
+		if (inLiteralBlock(row)) {
 			out.push([start, end]);
-			if (new RegExp(`^\\s*#\\+end_${block}\\b`, 'i').test(line)) block = null;
 			continue;
 		}
+		const headline = lineLevel(row) > 0;
+		if (headline) drawer = false;
 		if (drawer) {
 			out.push([start, end]);
 			if (DRAWER_END.test(line)) drawer = false;
-			continue;
-		}
-		const b = BLOCK_START.exec(line);
-		if (b && CODE_BLOCKS.has(b[1]!.toLowerCase())) {
-			block = b[1]!;
-			out.push([start, end]);
 			continue;
 		}
 		if (DRAWER_START.test(line) && !DRAWER_END.test(line)) {
@@ -150,18 +146,22 @@ export function skippedRanges(
 			out.push([start, end]);
 			continue;
 		}
-		if (LINE_SKIP.some((re) => re.test(line)) || (skipHeadlines && HEADLINE.test(line)))
+		if (LINE_SKIP.some((re) => re.test(line)) || (skipHeadlines && headline))
 			out.push([start, end]);
 	}
 	// Balanced brackets: links, checkboxes, cookies, footnotes (org-roam's rule).
+	// A link's description may wrap onto the paragraph's next lines. Inner pairs
+	// count on their own, so a stray `[` earlier on doesn't expose a link.
 	const stack: number[] = [];
 	for (let i = 0; i < source.length; i += 1) {
 		const c = source[i];
 		if (c === '[') stack.push(i);
 		else if (c === ']' && stack.length) {
-			const from = stack.pop()!;
-			if (!stack.length) out.push([from, i + 1]);
-		} else if (c === '\n' && stack.length) stack.length = 0;
+			out.push([stack.pop()!, i + 1]);
+		} else if (c === '\n' && stack.length) {
+			PARAGRAPH_END.lastIndex = i + 1;
+			if (PARAGRAPH_END.test(source)) stack.length = 0;
+		}
 	}
 	for (const re of INLINE_SKIP)
 		for (const m of source.matchAll(re)) out.push([m.index, m.index + m[0].length]);
@@ -194,7 +194,7 @@ export function findMentions(source: string, matcher: Matcher, options: MentionO
 	const { root } = matcher;
 	if (!root.next.size) return [];
 	const [lo, hi] = options.range ?? [0, source.length];
-	const lower = source.toLowerCase();
+	const lower = foldCase(source);
 	const words: { word: string; from: number; to: number }[] = [];
 	WORD.lastIndex = lo;
 	for (let m = WORD.exec(lower); m && m.index < hi; m = WORD.exec(lower))

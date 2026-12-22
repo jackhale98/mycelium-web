@@ -70,6 +70,16 @@ export interface HeadlineEntry {
 	effort: number | null;
 	/** Position of the level-1 headline this one sits under (itself, at level 1). */
 	topPos: number;
+	/** This heading, or one it sits under, starts with `COMMENT`. */
+	commented: boolean;
+}
+
+/**
+ * Does the agenda leave this heading out? As in org: everything in a
+ * `COMMENT` tree and in an `:ARCHIVE:` one (`org-agenda-skip-archived-trees`).
+ */
+export function agendaSkips(h: Pick<HeadlineEntry, 'commented' | 'tags'>): boolean {
+	return h.commented || h.tags.includes('ARCHIVE');
 }
 
 export interface FileIndex {
@@ -192,6 +202,7 @@ export function indexFileTree(
 		ownerId: string | null;
 		category: string;
 		top: number | null;
+		commented: boolean;
 	}
 
 	const visitSection = (section: Section, parent: Frame) => {
@@ -215,6 +226,7 @@ export function indexFileTree(
 		const pos = startOf(headline);
 		const category = props['CATEGORY']?.trim() || parent.category;
 		const top = parent.top ?? pos;
+		const commented = parent.commented || headline.commented;
 
 		if (id) {
 			nodes.push({
@@ -250,6 +262,7 @@ export function indexFileTree(
 			category,
 			effort: durationToMinutes(props['EFFORT']),
 			topPos: top,
+			commented,
 		});
 		text.push(htitle);
 		const frame: Frame = {
@@ -258,6 +271,7 @@ export function indexFileTree(
 			ownerId: id ?? parent.ownerId,
 			category,
 			top,
+			commented,
 		};
 		// Links in a headline's title belong to the headline's own node.
 		collect(headline, frame, headline);
@@ -342,6 +356,7 @@ export function indexFileTree(
 		ownerId: fileId,
 		category: fileCategory(path, fileProps['CATEGORY'], fileKeywords.get('CATEGORY')),
 		top: null,
+		commented: false,
 	};
 	collect(tree, root);
 

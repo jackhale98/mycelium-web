@@ -3,6 +3,7 @@
 	import DateChip from '../org/DateChip.svelte';
 	import HabitGraph from '../org/HabitGraph.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
+	import { agendaStamp, timedStamp } from '../agenda';
 	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
 	import { habitGraph, parseHabit } from '$lib/org';
@@ -17,6 +18,7 @@
 		empty = 'Nothing here.',
 		onTop,
 		grid = false,
+		date = today,
 	}: {
 		items: AgendaItem[];
 		today: string;
@@ -25,19 +27,18 @@
 		onTop?: (item: AgendaItem) => void;
 		/** Today's time grid (org-agenda-time-grid): grid lines and the current time among timed items. */
 		grid?: boolean;
+		/** The day this list is for (today unless given): which of an item's two dates it shows. */
+		date?: string;
 	} = $props();
 
 	/** org-agenda-time-grid's default times: 08:00 to 20:00, every two hours. */
 	const GRID_TIMES = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
 
 	/** The time an item has today (a SCHEDULED or DEADLINE stamp with a time). */
-	const timeToday = (item: AgendaItem) => {
-		const due = item.deadline ?? item.scheduled;
-		return due?.date === today && due.time ? due.time : null;
-	};
+	const timeToday = (item: AgendaItem) => timedStamp(item, today)?.time ?? null;
 	const timeLabel = (item: AgendaItem) => {
-		const due = item.deadline ?? item.scheduled;
-		return due?.time ? (due.endTime ? `${due.time}–${due.endTime}` : due.time) : null;
+		const ts = timedStamp(item, today);
+		return ts?.time ? (ts.endTime ? `${ts.time}–${ts.endTime}` : ts.time) : null;
 	};
 
 	type Row =
@@ -121,7 +122,8 @@
 </script>
 
 {#snippet itemRow(item: AgendaItem, time: string | null)}
-	{@const due = item.deadline ?? item.scheduled}
+	{@const stamp = agendaStamp(item, today, date)}
+	{@const due = stamp?.ts}
 	{@const overdue = !!due && due.date < today && !app.vault.isDone(item.todo, item.file)}
 	{@const swipe = swipeFor(item.file, item.pos, item.todo)}
 	<li class="row">
@@ -186,11 +188,11 @@
 					{/if}
 				</div>
 				<div class="end">
-					{#if due}
+					{#if stamp && due}
 						<DateChip
 							path={item.file}
 							offset={item.pos}
-							kind={item.deadline ? 'DEADLINE' : 'SCHEDULED'}
+							kind={stamp.kind}
 							ts={due}
 							compact
 							{overdue}

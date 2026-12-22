@@ -75,4 +75,12 @@ describe('extractSubtree', () => {
 		expect(r.text).toBe(':PROPERTIES:\n:ID: keep-me\n:END:\n#+title: A\nText\n');
 		expect(applyChanges(withId, r.changes)).toBe('* B\n');
 	});
+
+	it('links to a title holding a link by the words it reads as', () => {
+		const src = '* See [[id:y][Foo bar]] now\nText\n';
+		const r = extractSubtree(src, 0, 'x')!;
+		expect(applyChanges(src, r.changes)).toBe('* [[id:x][See Foo bar now]]\n');
+		expect(r.title).toBe('See Foo bar now');
+		expect(r.text).toContain('#+title: See [[id:y][Foo bar]] now\n');
+	});
 });

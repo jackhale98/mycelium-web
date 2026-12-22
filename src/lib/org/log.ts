@@ -1,7 +1,7 @@
 /// State-change logging: the `- State "DONE" from "TODO" [time]` notes org
 /// writes, where it writes them, and which logging options a vault uses.
 
-import { headlineLevel, type HeadlineScan } from './headline';
+import { lineLevel, type HeadlineScan } from './headline';
 import { getFileKeyword } from './keywords';
 import { findPlanning } from './planning';
 import { findPropertyDrawer } from './properties';
@@ -12,7 +12,7 @@ import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig, type LogSettings } from './
 /** Offset of the next heading of any level after `headline` (org's entry end). */
 export function entryEnd(lines: readonly Line[], headline: HeadlineScan): number {
 	for (let i = headline.line.index + 1; i < lines.length; i += 1) {
-		if (headlineLevel(lines[i]!.text) > 0) return lines[i]!.from;
+		if (lineLevel(lines[i]!) > 0) return lines[i]!.from;
 	}
 	return lines.length > 0 ? lines[lines.length - 1]!.end : 0;
 }

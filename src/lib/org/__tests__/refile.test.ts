@@ -133,6 +133,104 @@ describe('archive', () => {
 	});
 });
 
+// org-archive-subtree with a `datetree/` location: the date tree is the one
+// org-datetree makes, by the day the task was closed.
+describe('archiving into a date tree', () => {
+	const ctx = {
+		now: { date: '2026-12-22', time: '13:05' },
+		file: 'notes.org',
+		category: 'notes',
+		inheritedTags: [],
+	};
+	const heads = (text: string) => text.split('\n').filter((l) => /^\*+ /.test(l));
+
+	it('files by year, month and day, under the heading named', () => {
+		const src =
+			'#+ARCHIVE: old.org::datetree/* Finished\n* DONE a\nCLOSED: [2026-11-30 Mon 10:00]\n';
+		const first = archiveSubtree(src, src.indexOf('* DONE'), 'notes.org', ctx, null)!;
+		expect(heads(first.archiveText!)).toEqual([
+			'* 2026',
+			'** 2026-11 November',
+			'*** 2026-11-30 Monday',
+			'**** Finished',
+			'***** DONE a',
+		]);
+		expect(applyChanges(src, first.source)).toBe('#+ARCHIVE: old.org::datetree/* Finished\n');
+		// Another day goes in date order; the same day shares its headings.
+		const file = (task: string, archive: string) => {
+			const s = `#+ARCHIVE: old.org::datetree/* Finished\n${task}\n`;
+			return archiveSubtree(s, s.indexOf('\n*') + 1, 'notes.org', ctx, archive)!.archiveText!;
+		};
+		const second = file('* DONE b\nCLOSED: [2026-10-02 Fri]', first.archiveText!);
+		const third = file('* DONE c\nCLOSED: [2026-11-30 Mon]', second);
+		expect(heads(third)).toEqual([
+			'* 2026',
+			'** 2026-10 October',
+			'*** 2026-10-02 Friday',
+			'**** Finished',
+			'***** DONE b',
+			'** 2026-11 November',
+			'*** 2026-11-30 Monday',
+			'**** Finished',
+			'***** DONE a',
+			'***** DONE c',
+		]);
+	});
+
+	it('works within the file, before or after the task, and for today when it was not closed', () => {
+		const src = '#+ARCHIVE: ::datetree/\n* a\nText a\n* 2027\n** 2027-01 January\n* b\n';
+		const one = applyChanges(
+			src,
+			archiveSubtree(src, src.indexOf('* a'), 'notes.org', ctx, null)!.source,
+		);
+		expect(heads(one)).toEqual([
+			'* 2026',
+			'** 2026-12 December',
+			'*** 2026-12-22 Tuesday',
+			'**** a',
+			'* 2027',
+			'** 2027-01 January',
+			'* b',
+		]);
+		expect(one).toContain('Text a\n');
+		const two = applyChanges(
+			one,
+			archiveSubtree(one, one.indexOf('* b'), 'notes.org', ctx, null)!.source,
+		);
+		expect(heads(two)).toEqual([
+			'* 2026',
+			'** 2026-12 December',
+			'*** 2026-12-22 Tuesday',
+			'**** a',
+			'**** b',
+			'* 2027',
+			'** 2027-01 January',
+		]);
+	});
+});
+
+describe('archiving within a file', () => {
+	const ctx = {
+		now: { date: '2026-12-22', time: '13:05' },
+		file: 'notes.org',
+		category: 'notes',
+		inheritedTags: [],
+	};
+
+	it('refuses to file the archive heading under itself', () => {
+		const src = '#+ARCHIVE: ::* Old\n* Old\nText\n** DONE a\n* Next\n';
+		expect(archiveSubtree(src, src.indexOf('* Old\nText'), 'notes.org', ctx, null)).toBeNull();
+	});
+
+	it('cuts only the original when the copy closes a block left open', () => {
+		const src = '#+ARCHIVE: ::* Old\n* a\nKeep me\n#+end_example\n* b\n#+begin_example\n';
+		const r = archiveSubtree(src, src.indexOf('* a'), 'notes.org', ctx, null)!;
+		const out = applyChanges(src, r.source);
+		expect(out.match(/Keep me/g)).toHaveLength(1);
+		expect(out).toContain('* b\n#+begin_example\n');
+	});
+});
+
 describe('deleteSubtree', () => {
 	it('removes a heading with everything under it, and nothing else', () => {
 		const src = '#+title: Inbox\n\n* TODO a\nbody\n** sub\n\n* TODO b\n';

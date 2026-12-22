@@ -265,9 +265,12 @@ export function planDays(
 					continue;
 				}
 				const p = track(item);
-				// Already given a time on another day (here only for its deadline,
-				// say): planned, unless some of its Effort isn't yet.
-				const timed = !!item.scheduled?.time || sessions.some((s) => !!s.timestamp.time);
+				// Already given a time on a day to come (here only for its deadline,
+				// say): planned, unless some of its Effort isn't yet. A time that has
+				// gone by without it being done (a late habit, say) needs a new one.
+				const timed = [item.scheduled, ...sessions.map((s) => s.timestamp)].some(
+					(ts) => !!ts?.time && ts.date >= today,
+				);
 				if (!timed || (p.effort && p.planned < p.effort)) unplanned.push(item);
 				continue;
 			}

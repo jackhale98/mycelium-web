@@ -7,18 +7,19 @@
 /// - Refile makes it the last child of the target heading (target level + 1;
 ///   `org-reverse-note-order` is nil), or a top-level tree at the end of a file.
 /// - Archive finds the location (`ARCHIVE` property, inherited; `#+ARCHIVE:`;
-///   default `%s_archive::`), appends the tree there (under the location's
+///   default `%s_archive::`; `datetree/` files by the day it was closed), appends the tree there (under the location's
 ///   heading, created if missing, after a blank line), adds the
 ///   `ARCHIVE_TIME/FILE/OLPATH/CATEGORY/TODO/ITAGS` properties (empty ones
 ///   left out), keeps the TODO state (`org-archive-mark-done` is nil), cuts
 ///   the original, and recounts the parent's statistics cookie.
 
 import { clockStamp, type ClockTime } from './clock';
-import { headlineLevel, owningHeadline, setHeadlineTags, subtreeEnd } from './headline';
+import { lineLevel, owningHeadline, setHeadlineTags, subtreeEnd } from './headline';
 import { getFileKeyword } from './keywords';
+import { getPlanning } from './planning';
 import { getProperties, setProperty } from './properties';
 import { parentHeading, updateTodoCookies } from './statistics';
-import { applyChanges, splitLines, type Change } from './text';
+import { applyChanges, escapeRegExp, inLiteralBlock, splitLines, type Change } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
 
 export interface Subtree {
@@ -54,21 +55,11 @@ export function deleteSubtree(
 /** Shift every heading in a subtree's text by `delta` levels (never above level 1). */
 export function shiftLevels(text: string, delta: number): string {
 	if (delta === 0) return text;
-	let inBlock = false;
-	return text
-		.split(/(?<=\n)/)
+	return splitLines(text)
 		.map((line) => {
-			if (inBlock) {
-				if (/^[ \t]*#\+end_/i.test(line)) inBlock = false;
-				return line;
-			}
-			if (/^[ \t]*#\+begin_/i.test(line)) {
-				inBlock = true;
-				return line;
-			}
-			const level = headlineLevel(line);
-			if (!level) return line;
-			return '*'.repeat(Math.max(1, level + delta)) + line.slice(level);
+			const level = lineLevel(line);
+			const whole = text.slice(line.from, line.end);
+			return level ? '*'.repeat(Math.max(1, level + delta)) + whole.slice(level) : whole;
 		})
 		.join('');
 }
@@ -227,48 +218,116 @@ function withContext(
 	return out;
 }
 
+interface ArchivePoint {
+	/** The text with room made (and the location's headings created). */
+	text: string;
+	at: number;
+	level: number;
+	/** Where the location's heading is in `text` (`null`: the file's end is the location). */
+	heading: number | null;
+	/** Where an offset in the original text is now. */
+	moved: (offset: number) => number;
+}
+
+/** A heading of the archive's location: its line as created, and how an existing one is known. */
+interface ArchiveStep {
+	line: string;
+	level: number;
+	matches: RegExp;
+	/** Headings kept in date order: what this one sorts by, read from its title. */
+	date?: string;
+}
+
+const TAGS_END = '(?:[ \\t]+:(?:[\\p{L}\\p{N}_@#%]+:)+)?[ \\t]*$';
+
+/**
+ * The headings a location leads through. `datetree/` stands for the year,
+ * month and day the task was closed (`* 2026`, `** 2026-12 December`, `***
+ * 2026-12-22 Tuesday`), and what follows it for a heading under the day.
+ */
+function archiveSteps(location: string, day: string): ArchiveStep[] {
+	const step = (line: string): ArchiveStep => ({
+		line,
+		level: /^\*+/.exec(line)?.[0].length ?? 0,
+		matches: new RegExp(`^${escapeRegExp(line)}${TAGS_END}`, 'u'),
+	});
+	const tree = /^datetree\/(\**)[ \t]*(.*)$/.exec(location);
+	if (!tree) return [step(location)];
+	const date = new Date(`${day}T12:00:00Z`);
+	const name = (part: 'month' | 'weekday') =>
+		date.toLocaleDateString('en-US', { [part]: 'long', timeZone: 'UTC' });
+	const dated = (key: string, words: string): ArchiveStep => {
+		const level = key.split('-').length;
+		return {
+			line: `${'*'.repeat(level)} ${key}${words}`,
+			level,
+			// The day's name may be written in another language.
+			matches: new RegExp(`^\\*{${level}}[ \\t]+${key}(?:[ \\t]+[^ \\t:]+)?${TAGS_END}`, 'u'),
+			date: key,
+		};
+	};
+	return [
+		dated(day.slice(0, 4), ''),
+		dated(day.slice(0, 7), ` ${name('month')}`),
+		dated(day, ` ${name('weekday')}`),
+		...(tree[2] ? [step(`${'*'.repeat(3 + Math.max(1, tree[1]!.length))} ${tree[2]}`)] : []),
+	];
+}
+
 /** Where to paste in an archive file's text, after making sure the heading exists. */
-function archivePoint(
-	text: string,
-	heading: string | null,
-): { text: string; at: number; level: number; editFrom: number } {
+function archivePoint(text: string, heading: string | null, day: string): ArchivePoint {
 	const eol = eolOf(text);
+	let body = text;
+	const moves: { to: number; by: number }[] = [];
+	const splice = (from: number, to: number, insert: string) => {
+		body = body.slice(0, from) + insert + body.slice(to);
+		moves.push({ to, by: insert.length - (to - from) });
+	};
+	const moved = (offset: number) => moves.reduce((o, m) => (o >= m.to ? o + m.by : o), offset);
 	if (!heading) {
 		// org-archive-subtree: go to the end of the file and insert one newline.
-		const body = text + eol;
-		return { text: body, at: body.length, level: 0, editFrom: text.length };
+		splice(body.length, body.length, eol);
+		return { text: body, at: body.length, level: 0, heading: null, moved };
 	}
-	const level = /^\*+/.exec(heading)?.[0].length ?? 0;
-	const re = new RegExp(
-		`^${heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[ \\t]+:(?:[\\p{L}\\p{N}_@#%]+:)+)?[ \\t]*$`,
-		'mu',
-	);
-	let body = text;
-	let m = re.exec(body);
-	if (!m) {
-		body = body + (body.length && !body.endsWith('\n') ? eol : '') + eol + heading + eol;
-		m = re.exec(body)!;
+	const steps = archiveSteps(heading, day);
+	// Each heading is looked for (or created) inside the one before it.
+	let from = 0;
+	let end = body.length;
+	let found = 0;
+	for (const step of steps) {
+		const inside = () => splitLines(body).filter((l) => l.from >= from && l.from < end);
+		const find = () => inside().find((l) => !inLiteralBlock(l) && step.matches.test(l.text));
+		let line = find();
+		if (!line) {
+			const later = step.date
+				? inside().find((l) => {
+						const key = lineLevel(l) === step.level && /^\*+[ \t]+(\d{4}[-\d]*)/.exec(l.text);
+						return key && key[1]! > step.date!;
+					})
+				: undefined;
+			const at = later?.from ?? end;
+			const lead = at > 0 && body[at - 1] !== '\n' ? eol : '';
+			// A heading of its own goes after a blank line; dates follow one another.
+			const made = `${lead}${step.date || steps.length > 1 ? '' : eol}${step.line}${eol}`;
+			splice(at, at, made);
+			end += made.length;
+			line = find()!;
+		}
+		found = line.from;
+		from = line.end;
+		const next = inside().find((l) => lineLevel(l) > 0 && lineLevel(l) <= step.level);
+		if (next) end = next.from;
 	}
 	// The end of the heading's subtree, then exactly one blank line before the paste.
-	const lines = splitLines(body);
-	const start = lines.findIndex((l) => l.from === m!.index);
-	let end = body.length;
-	for (let i = start + 1; i < lines.length; i += 1) {
-		const l = headlineLevel(lines[i]!.text);
-		if (l > 0 && l <= level) {
-			end = lines[i]!.from;
-			break;
-		}
-	}
 	let back = end;
 	while (back > 0 && /[ \t\r\n]/.test(body[back - 1]!)) back -= 1;
-	body = body.slice(0, back) + eol + eol + body.slice(end);
-	// editFrom: where the edits start, in the original text's coordinates.
+	splice(back, end, eol + eol);
 	return {
 		text: body,
 		at: back + eol.length * 2,
-		level: level + 1,
-		editFrom: Math.min(back, text.length),
+		level: steps.at(-1)!.level + 1,
+		heading: found,
+		moved,
 	};
 }
 
@@ -306,6 +365,8 @@ export function archiveSubtree(
 		olp.unshift(owningHeadline(source, up, config, lines)!.title.value);
 	const location = archiveLocation(source, offset, filePath, config);
 	const infile = location.file === null;
+	// A date tree files it under the day it was closed (else today).
+	const day = getPlanning(source, h.line.from, config).CLOSED?.date ?? ctx.now.date;
 	const eol = eolOf(source);
 	// The tree as it will be pasted: context added, then levels set by the location.
 	const ownText = tree.text.replace(/[ \t\r\n]*$/, '') + eol;
@@ -322,15 +383,25 @@ export function archiveSubtree(
 	if (infile) {
 		// As org-archive-subtree: make room and paste first, then cut the original
 		// (with its trailing blank lines), then recount the old parent's cookie.
-		const point = archivePoint(source, location.heading);
+		const point = archivePoint(source, location.heading, day);
+		// What was put in before the tree has moved it. Its end is known from the
+		// original: pasting may close a block left open, and hide the headings after it.
+		const shown = tree.text.replace(/[ \t\r\n]*$/, '').length;
+		let from = point.moved(tree.from);
+		let to = point.moved(tree.from + shown - 1) + 1;
+		// The archive's own heading can't be filed under itself.
+		if (point.heading !== null && point.heading >= from && point.heading < to) return null;
 		const level = point.level || tree.level;
 		const pasted = shiftLevels(text, level - tree.level);
 		const placed = point.text.slice(0, point.at) + pasted + point.text.slice(point.at);
-		// Edits land after the archive heading's subtree: before the tree they shift it.
-		const shift = point.editFrom <= tree.from ? placed.length - source.length : 0;
-		const cut = subtreeAt(placed, tree.from + shift, config)!;
-		const parent = parentHeading(placed, cut.from, config);
-		let rest = placed.slice(0, cut.from) + placed.slice(cut.to);
+		const before = from < point.at;
+		if (!before) {
+			from += pasted.length;
+			to += pasted.length;
+		}
+		while (to < (before ? point.at : placed.length) && /[ \t\r\n]/.test(placed[to]!)) to += 1;
+		const parent = parentHeading(placed, from, config);
+		let rest = placed.slice(0, from) + placed.slice(to);
 		if (parent !== null) rest = applyChanges(rest, updateTodoCookies(rest, parent, config));
 		return {
 			source: [{ from: 0, to: source.length, insert: rest }],
@@ -340,7 +411,7 @@ export function archiveSubtree(
 	}
 
 	const header = archive === null ? `${eol}Archived entries from file ${ctx.file}${eol}${eol}` : '';
-	const point = archivePoint((archive ?? '') + header, location.heading);
+	const point = archivePoint((archive ?? '') + header, location.heading, day);
 	const level = point.level || tree.level;
 	const pasted = shiftLevels(text, level - tree.level);
 	const archiveText = point.text.slice(0, point.at) + pasted + point.text.slice(point.at);

@@ -4,7 +4,7 @@
 /// recur on their interval, as org's agenda shows them). Pure: the app turns
 /// these into notifications on the device, or into pushes sent later.
 
-import { shiftDate } from './date';
+import { formatDate, isValidDate, shiftDate, stepsTowards } from './date';
 import type { OrgTimestamp, TimeUnit } from './types';
 
 export interface ReminderSource {
@@ -48,7 +48,8 @@ export interface Reminder {
 	url: string;
 }
 
-const REPEATER = /^(?:\.\+|\+\+|\+)(\d+)([hdwmy])$/;
+/** A repeater, with or without a habit's longest interval (`.+2d/4d`). */
+const REPEATER = /^(?:\.\+|\+\+|\+)(\d+)([hdwmy])(?:\/\d+[hdwmy])?$/;
 
 /** Local time on `date` at `time` (`HH:MM`), as epoch ms. */
 export function localTime(date: string, time: string): number {
@@ -59,23 +60,17 @@ export function localTime(date: string, time: string): number {
 
 /** The dates a timestamp falls on (repeats included) whose `time` lands in [from, to]. */
 function occurrences(ts: OrgTimestamp, time: string, from: number, to: number): string[] {
-	const out: string[] = [];
-	const rep = ts.repeater ? REPEATER.exec(ts.repeater) : null;
-	const step = rep ? Number(rep[1]) : 0;
-	const unit = rep?.[2] as TimeUnit | undefined;
-	if (!rep || step <= 0 || unit === 'h') {
-		const at = localTime(ts.date, time);
-		return at >= from && at <= to ? [ts.date] : [];
-	}
-	// Step forward from the written date; a long-ago base takes more steps, so cap them.
-	let date = ts.date;
-	for (let k = 0; k < 5000; k += 1) {
+	if (to < from) return [];
+	return timestampDates(ts, dayOf(from), dayOf(to)).filter((date) => {
 		const at = localTime(date, time);
-		if (at > to) break;
-		if (at >= from) out.push(date);
-		date = shiftDate(ts.date, step * (k + 1), unit!);
-	}
-	return out;
+		return at >= from && at <= to;
+	});
+}
+
+/** The local day (`YYYY-MM-DD`) of an epoch time. */
+function dayOf(ms: number): string {
+	const d = new Date(ms);
+	return formatDate({ year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate() });
 }
 
 /**
@@ -86,12 +81,15 @@ export function timestampDates(ts: OrgTimestamp, start: string, end: string): st
 	const rep = ts.repeater ? REPEATER.exec(ts.repeater) : null;
 	const step = rep ? Number(rep[1]) : 0;
 	const unit = rep?.[2] as TimeUnit | undefined;
-	if (!rep || step <= 0 || unit === 'h') return ts.date >= start && ts.date <= end ? [ts.date] : [];
+	if (!rep || step <= 0 || unit === 'h' || !isValidDate(ts.date))
+		return ts.date >= start && ts.date <= end ? [ts.date] : [];
 	const out: string[] = [];
-	let date = ts.date;
-	for (let k = 0; k < 5000 && date <= end; k += 1) {
+	// From the last repeat before `start` on, however long ago the first was.
+	let k = stepsTowards(ts.date, start, step, unit!);
+	for (let date = shiftDate(ts.date, step * k, unit!); date <= end && isValidDate(date);) {
 		if (date >= start) out.push(date);
-		date = shiftDate(ts.date, step * (k + 1), unit!);
+		k += 1;
+		date = shiftDate(ts.date, step * k, unit!);
 	}
 	return out;
 }

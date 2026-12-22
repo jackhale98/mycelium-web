@@ -9,9 +9,10 @@ export type TimeUnit = 'h' | 'd' | 'w' | 'm' | 'y';
 
 /**
  * Repeater flavours:
- * - `cumulate`  — `+1w`  shift from the stored date
- * - `catch-up`  — `++1w` shift from the stored date until strictly after today
- * - `restart`   — `.+1w` shift from today
+ * - `cumulate`  — `+1w`  shift once from the stored date
+ * - `catch-up`  — `++1w` shift from the stored date, at least once, until it's in the future
+ *   (its time counts: `20:00 ++1d` done at 13:00 the day after is due that evening)
+ * - `restart`   — `.+1w` shift from today (`.+4h` from this moment)
  */
 export type RepeaterType = 'cumulate' | 'catch-up' | 'restart';
 
@@ -65,7 +66,7 @@ export interface LogSettings {
 	logRepeat: boolean;
 	/** `org-log-into-drawer`: drawer for state notes (`LOGBOOK`), or `null` to log under the heading. */
 	logIntoDrawer: string | null;
-	/** `org-todo-repeat-to-state`: state a repeating task returns to; `null` means the first TODO keyword. */
+	/** `org-todo-repeat-to-state`: state a repeating task returns to; `null` means the first state of the task's own keyword sequence. */
 	repeatToState: string | null;
 }
 

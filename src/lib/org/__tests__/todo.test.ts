@@ -2,7 +2,7 @@
 /// default options unless a test says otherwise.
 
 import { describe, expect, it } from 'vitest';
-import { fileTodoKeywords } from '../keywords';
+import { fileTodoKeywords, parseTodoLine, sequencesToConfig } from '../keywords';
 import { detectLogSettings, stateNote } from '../log';
 import { parseTimestamp } from '../timestamp';
 import { changeTodoState, nextOccurrence } from '../todo';
@@ -17,6 +17,41 @@ describe('repeaters', () => {
 		expect(t('<2024-03-01 Fri ++1w>')).toBe('<2024-03-15 Fri ++1w>');
 		expect(t('<2024-03-01 Fri .+1w>')).toBe('<2024-03-17 Sun .+1w>');
 		expect(t('<2024-01-31 Wed +1m>')).toBe('<2024-02-29 Thu +1m>');
+	});
+});
+
+// org-auto-repeat-maybe: `++` repeats until the time is ahead of now, `.+`
+// starts from today, or from now when it repeats by the hour.
+describe('repeaters with a time', () => {
+	const t = (raw: string, time: string | null = '13:05') =>
+		nextOccurrence(parseTimestamp(raw)!, { date: '2026-12-22', time }).raw;
+
+	it('++ stops at the first repeat still to come, today included', () => {
+		expect(t('<2026-12-21 Mon 20:00 ++1d>')).toBe('<2026-12-22 Tue 20:00 ++1d>');
+		expect(t('<2026-12-21 Mon 09:00 ++1d>')).toBe('<2026-12-23 Wed 09:00 ++1d>');
+		expect(t('<2026-12-22 Tue ++1d>')).toBe('<2026-12-23 Wed ++1d>');
+		// Done ahead of time, it still moves on once.
+		expect(t('<2026-12-22 Tue 20:00 ++1d>')).toBe('<2026-12-23 Wed 20:00 ++1d>');
+		// Without a clock, only another day is sure to be ahead.
+		expect(t('<2026-12-21 Mon 20:00 ++1d>', null)).toBe('<2026-12-23 Wed 20:00 ++1d>');
+	});
+
+	it('hours count from the time, the end moving along', () => {
+		expect(t('<2026-12-22 Tue 08:00 ++2h>')).toBe('<2026-12-22 Tue 14:00 ++2h>');
+		expect(t('<2026-12-22 Tue 08:00 .+4h>')).toBe('<2026-12-22 Tue 17:05 .+4h>');
+		expect(t('<2026-12-22 Tue 09:00-10:00 +2h>')).toBe('<2026-12-22 Tue 11:00-12:00 +2h>');
+		expect(t('<2026-12-22 Tue 09:00-10:00 .+2h>')).toBe('<2026-12-22 Tue 15:05-16:05 .+2h>');
+		expect(t('<2026-12-22 Tue 21:00-22:30 +2h>')).toBe('<2026-12-22 Tue 23:00-23:59 +2h>');
+		expect(t('<2026-12-22 Tue 23:00 +2h>')).toBe('<2026-12-23 Wed 01:00 +2h>');
+		// Nothing to count hours from (Emacs refuses it): left as it is.
+		expect(t('<2026-12-22 Tue ++2h>')).toBe('<2026-12-22 Tue ++2h>');
+	});
+
+	it('++ gets to the present from any date, and never hangs', () => {
+		expect(t('<2001-01-01 Mon 08:00 ++1h>')).toBe('<2026-12-22 Tue 14:00 ++1h>');
+		expect(t('<1980-01-31 Thu ++1m>')).toBe('<2026-12-31 Thu ++1m>');
+		expect(t('<2001-02-30 Fri ++1d>')).toBe('<2001-02-30 Fri ++1d>');
+		expect(t('<2026-01-01 Thu ++99999999y>')).toBe('<2026-01-01 Thu ++99999999y>');
 	});
 });
 
@@ -189,5 +224,23 @@ describe('detectLogSettings', () => {
 			logRepeat: false,
 		});
 		expect(detectLogSettings(['nothing'])).toMatchObject({ logDone: false, logRepeat: true });
+	});
+});
+
+describe('the state a repeating task returns to', () => {
+	it('is the first of its own sequence, not of the file’s first one', () => {
+		const src =
+			'#+TODO: TODO | DONE\n#+TODO: REPORT BUG | FIXED\n* BUG Leak\nSCHEDULED: <2024-03-08 Fri +1w>\n';
+		const file = fileTodoKeywords(src)!;
+		const r = changeTodoState(src, src.indexOf('* BUG'), 'FIXED', { config: file, now });
+		expect(r.keyword).toBe('REPORT');
+		expect(r.text).toContain('* REPORT Leak');
+		// The vault's own sequences count when the file declares none.
+		const vault = sequencesToConfig([
+			parseTodoLine('TODO | DONE'),
+			parseTodoLine('REPORT BUG | FIXED'),
+		]);
+		const plain = '* BUG Leak\nSCHEDULED: <2024-03-08 Fri +1w>\n';
+		expect(changeTodoState(plain, 0, 'FIXED', { config: vault, now }).keyword).toBe('REPORT');
 	});
 });

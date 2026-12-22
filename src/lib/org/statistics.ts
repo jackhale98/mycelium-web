@@ -5,7 +5,7 @@
 /// checkbox list counts checkboxes instead (see checkbox.ts), and
 /// `COOKIE_DATA: checkbox` opts out. No children: `[100%]` / `[0/0]`.
 
-import { headlineLevel, owningHeadline, scanHeadline, type HeadlineScan } from './headline';
+import { lineLevel, owningHeadline, scanHeadline, type HeadlineScan } from './headline';
 import { entryEnd } from './log';
 import { getProperties } from './properties';
 import { splitLines, type Change, type Line } from './text';
@@ -28,7 +28,7 @@ function cookieData(
 ) {
 	let level = h.level;
 	for (let i = h.line.index; i >= 0; i -= 1) {
-		const l = headlineLevel(lines[i]!.text);
+		const l = lineLevel(lines[i]!);
 		if (l === 0 || (i !== h.line.index && l >= level)) continue;
 		const v = getProperties(source, lines[i]!.from, config)['COOKIE_DATA'];
 		if (v) return v.toLowerCase();
@@ -50,12 +50,14 @@ export function updateTodoCookies(
 	if (!/\[\d*(?:%|\/\d*)\]/.test(title)) return [];
 	const data = cookieData(source, lines, h, config);
 	if (/\bcheckbox\b/.test(data)) return [];
-	const end = lines.findIndex((l) => l.from >= entryEnd(lines, h));
+	const endAt = entryEnd(lines, h);
+	const end = lines.findIndex((l) => l.from >= endAt);
 	const stop = end === -1 ? lines.length : end;
 	// The entry's own checkbox list owns the cookie (org-update-checkbox-count).
 	if (!/\btodo\b/.test(data))
 		for (let i = h.line.index + 1; i < stop; i += 1)
-			if (/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+\[[- X]\]/.test(lines[i]!.text)) return [];
+			if (!lines[i]!.block && /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+\[[- X]\]/.test(lines[i]!.text))
+				return [];
 
 	const recursive = /\brecursive\b/.test(data);
 	let all = 0;
@@ -63,7 +65,7 @@ export function updateTodoCookies(
 	let childLevel = 0;
 	let any = false;
 	for (let i = stop; i < lines.length; i += 1) {
-		const level = headlineLevel(lines[i]!.text);
+		const level = lineLevel(lines[i]!);
 		if (level === 0) continue;
 		if (level <= h.level) break;
 		any = true;
@@ -105,7 +107,7 @@ export function parentHeading(
 	const h = owningHeadline(source, offset, config, lines);
 	if (!h) return null;
 	for (let i = h.line.index - 1; i >= 0; i -= 1) {
-		const l = headlineLevel(lines[i]!.text);
+		const l = lineLevel(lines[i]!);
 		if (l > 0 && l < h.level) return lines[i]!.from;
 	}
 	return null;

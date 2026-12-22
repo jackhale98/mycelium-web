@@ -89,3 +89,18 @@ describe('org match strings (manual examples)', () => {
 		expect(() => parseMatch('work!!')).toThrow(MatchSyntaxError);
 	});
 });
+
+describe('as Emacs reads it', () => {
+	it('compares numbers by the one a value starts with (string-to-number)', () => {
+		expect(ok('Effort<*2', { props: { EFFORT: '1:30' } })).toBe(true);
+		expect(ok('Effort<*2', { props: { EFFORT: '3:00' } })).toBe(false);
+		expect(ok('Effort>20', { props: { EFFORT: '30min' } })).toBe(true);
+		expect(ok('Effort=0', { props: { EFFORT: 'long' } })).toBe(true);
+	});
+
+	it('reads /= as "not equal", not as the TODO part', () => {
+		expect(ok('PRIORITY/="A"', { priority: 'B' })).toBe(true);
+		expect(ok('PRIORITY/="A"', { priority: 'A' })).toBe(false);
+		expect(ok('PRIORITY/="A"/TODO', { priority: 'B', todo: 'NEXT' })).toBe(false);
+	});
+});

@@ -19,6 +19,7 @@ export const DEFAULT_LAYOUT: VaultLayout = {
 };
 
 const DAILY_NAMES = ['daily', 'dailies', 'journal', 'journals'];
+const DAILY_FILE_RE = /(?:^|\/)(?:\d{4}-\d{2}-\d{2}|\d{8})\.org$/;
 const join = (...parts: string[]) => parts.filter(Boolean).join('/');
 
 function dirname(path: string): string {
@@ -40,11 +41,16 @@ function commonDir(paths: string[]): string {
 
 /**
  * Infer the layout from org file paths and which of them hold an org-roam
- * `:ID:`. The roam directory is the deepest folder containing every node file.
+ * `:ID:`. The roam directory is the deepest folder containing every node file,
+ * or the one above it when those are all daily notes.
  */
 export function detectLayout(files: { path: string; hasId: boolean }[]): VaultLayout {
 	const nodes = files.filter((f) => f.hasId).map((f) => f.path);
-	const roamDir = commonDir(nodes.length > 0 ? nodes : files.map((f) => f.path));
+	const from = nodes.length > 0 ? nodes : files.map((f) => f.path);
+	let roamDir = commonDir(from);
+	const folder = roamDir.slice(roamDir.lastIndexOf('/') + 1);
+	if (DAILY_NAMES.includes(folder) && from.every((p) => DAILY_FILE_RE.test(p)))
+		roamDir = dirname(roamDir);
 	const inRoam = files.map((f) => f.path).filter((p) => !roamDir || p.startsWith(`${roamDir}/`));
 	const rel = (p: string) => (roamDir ? p.slice(roamDir.length + 1) : p);
 

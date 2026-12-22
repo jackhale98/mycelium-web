@@ -1,6 +1,7 @@
 /// Creating notes and appending captures, following org-roam's defaults.
 
-import { detectEol, type Change } from './text';
+import { lineLevel } from './headline';
+import { detectEol, splitLines, type Change } from './text';
 import { formatTimestamp, makeTimestamp } from './timestamp';
 
 /** A new file node: `:ID:` drawer then `#+title:`, as org-roam's default template writes. */
@@ -62,10 +63,12 @@ export function captureItem(
 	let offset = 0;
 	let heading = -1;
 	const starts: number[] = [];
+	const split = splitLines(source);
+	const level = (i: number) => (split[i] ? lineLevel(split[i]) : 0);
 	for (let i = 0; i < lines.length; i++) {
 		starts.push(offset);
 		offset += lines[i]!.length + 1;
-		const m = /^\*[ \t]+(.*?)[ \t]*(?::[\w@#%:]+:)?[ \t]*\r?$/.exec(lines[i]!);
+		const m = level(i) === 1 && /^\*[ \t]+(.*?)[ \t]*(?::[\w@#%:]+:)?[ \t]*\r?$/.exec(lines[i]!);
 		if (heading === -1 && m && m[1] === CAPTURE_HEADING) heading = i;
 	}
 	if (heading === -1) return appendToFile(source, `* ${CAPTURE_HEADING}${eol}${item}`);
@@ -73,7 +76,7 @@ export function captureItem(
 	// The section ends at the next top-level heading; insert after its last non-blank line.
 	let end = lines.length;
 	for (let i = heading + 1; i < lines.length; i++)
-		if (/^\*[ \t]/.test(lines[i]!)) {
+		if (level(i) === 1) {
 			end = i;
 			break;
 		}

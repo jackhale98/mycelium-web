@@ -104,6 +104,16 @@ describe('quick add', () => {
 		expect(q.scheduled).toBeNull();
 	});
 
+	it('writes tags as org can read them, and says so on the chip', () => {
+		const q = parse('Plan #work-stuff #café #école:été');
+		expect(q.tags).toEqual(['work_stuff', 'café', 'école', 'été']);
+		expect(q.title).toBe('Plan');
+		expect(describeQuickPart(q.parts[0]!, q, today)).toBe('#work_stuff');
+		expect(applyQuickAdd('* TODO Plan\n', q, keywords)).toContain(':work_stuff:café:école:été:\n');
+		// Nothing a tag could be made of: left in the title.
+		expect(parse('Plan #- b').title).toBe('Plan #- b');
+	});
+
 	it('keeps a part as words when asked', () => {
 		const first = parse('Lunch with Friday team fri');
 		const friday = first.parts.find((p) => p.text === 'Friday')!;

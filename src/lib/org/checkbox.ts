@@ -5,9 +5,12 @@
 /// from their children, and the cookies on those parents and on the owning
 /// headline are recounted. Unrelated cookies elsewhere are left alone.
 
-import { headlineLevel } from './headline';
+import { lineLevel } from './headline';
+import { getProperties } from './properties';
+import { percentCookie } from './statistics';
 import {
 	indentWidth,
+	inLiteralBlock,
 	lineAt,
 	runEdits,
 	splitLines,
@@ -37,7 +40,7 @@ const markOf = (state: CheckboxState) =>
 
 /** Scan a line as a list item. `*` bullets only count when indented, as in org. */
 export function scanListItem(line: Line): ListItemScan | null {
-	if (headlineLevel(line.text) > 0) return null;
+	if (lineLevel(line) > 0 || inLiteralBlock(line)) return null;
 	const m = ITEM_RE.exec(line.text);
 	if (!m) return null;
 	const indent = indentWidth(m[1]!);
@@ -47,16 +50,16 @@ export function scanListItem(line: Line): ListItemScan | null {
 
 /** The list items directly beneath the item (or headline) on `parent`. */
 function children(lines: readonly Line[], parent: Line): ListItemScan[] {
-	const isHeadline = headlineLevel(parent.text) > 0;
-	const parentItem = isHeadline ? null : scanListItem(parent);
-	if (!isHeadline && !parentItem) return [];
-	const parentIndent = parentItem ? parentItem.indent : -1;
+	if (lineLevel(parent) > 0) return topItems(lines, parent);
+	const parentItem = scanListItem(parent);
+	if (!parentItem) return [];
+	const parentIndent = parentItem.indent;
 	const out: ListItemScan[] = [];
 	let childIndent: number | null = null;
 	let blank = 0;
 	for (let i = parent.index + 1; i < lines.length; i += 1) {
 		const line = lines[i]!;
-		if (headlineLevel(line.text) > 0) break;
+		if (lineLevel(line) > 0) break;
 		if (line.text.trim() === '') {
 			// Two blank lines end a list in org.
 			blank += 1;
@@ -65,12 +68,39 @@ function children(lines: readonly Line[], parent: Line): ListItemScan[] {
 		}
 		blank = 0;
 		const width = indentWidth(line.text);
-		if (!isHeadline && width <= parentIndent) break;
+		if (width <= parentIndent) break;
 		const item = scanListItem(line);
 		if (!item) continue;
 		if (childIndent === null) childIndent = item.indent;
 		if (item.indent < childIndent) break;
 		if (item.indent === childIndent) out.push(item);
+	}
+	return out;
+}
+
+/**
+ * The top items of every list in an entry's own text: what a cookie on its
+ * headline counts. A list ends at two blank lines, or at text no further in
+ * than its items; the next item starts another.
+ */
+function topItems(lines: readonly Line[], headline: Line): ListItemScan[] {
+	const out: ListItemScan[] = [];
+	let indent: number | null = null;
+	let blank = 0;
+	for (let i = headline.index + 1; i < lines.length && !lineLevel(lines[i]!); i += 1) {
+		const line = lines[i]!;
+		if (line.text.trim() === '') {
+			blank += 1;
+			if (blank >= 2) indent = null;
+			continue;
+		}
+		blank = 0;
+		if (inLiteralBlock(line)) continue;
+		const item = scanListItem(line);
+		if (item && (indent === null || item.indent <= indent)) {
+			indent = item.indent;
+			out.push(item);
+		} else if (!item && indent !== null && indentWidth(line.text) <= indent) indent = null;
 	}
 	return out;
 }
@@ -81,7 +111,7 @@ function ancestors(lines: readonly Line[], line: Line): Line[] {
 	let indent = indentWidth(line.text);
 	for (let i = line.index - 1; i >= 0; i -= 1) {
 		const candidate = lines[i]!;
-		if (headlineLevel(candidate.text) > 0) {
+		if (lineLevel(candidate) > 0) {
 			out.push(candidate);
 			break;
 		}
@@ -107,8 +137,7 @@ function cookieChanges(lines: readonly Line[], line: Line): Change[] {
 	const changes: Change[] = [];
 	COOKIE_RE.lastIndex = 0;
 	for (let m = COOKIE_RE.exec(line.text); m; m = COOKIE_RE.exec(line.text)) {
-		const insert =
-			m[3] !== undefined ? `[${Math.floor((done / total) * 100)}%]` : `[${done}/${total}]`;
+		const insert = m[3] !== undefined ? percentCookie(done, total) : `[${done}/${total}]`;
 		if (insert !== m[0])
 			changes.push({ from: line.from + m.index, to: line.from + m.index + m[0].length, insert });
 	}
@@ -121,6 +150,12 @@ function updateAncestors(source: string, offset: number): Change[] {
 	if (!line) return [];
 	const changes: Change[] = [];
 	for (const parent of ancestors(lines, line)) {
+		// `COOKIE_DATA: todo` gives the headline's cookie to its sub-tasks alone.
+		if (
+			lineLevel(parent) > 0 &&
+			/\btodo\b/i.test(getProperties(source, parent.from)['COOKIE_DATA'] ?? '')
+		)
+			continue;
 		changes.push(...cookieChanges(lines, parent));
 	}
 	return changes;

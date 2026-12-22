@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { clockIn } from '../clock';
+import { addLogNote } from '../log';
+import { extractSubtree } from '../note-edit';
 import { getPlanning, setPlanning } from '../planning';
+import { setProperty } from '../properties';
+import { scanFile } from '../scan';
 import { makeTimestamp, parseTimestamp, parseTimestampInput, withTimestamp } from '../timestamp';
 import { apply } from './helpers';
 
@@ -99,5 +104,83 @@ describe('setPlanning', () => {
 		expect(apply(src, setPlanning(src, 0, 'SCHEDULED', ts('2024-01-01')))).toBe(
 			'* T\r\nSCHEDULED: <2024-01-01 Mon>\r\nBody\r\n',
 		);
+	});
+});
+
+// org-planning-line-re: the line after a headline that starts with one of the
+// words is the planning line, whatever else is on it.
+describe('a planning line with more than plain dates', () => {
+	const DRAWER = ':PROPERTIES:\n:ID: abc\n:END:\n';
+	const LINES = [
+		'SCHEDULED: <2026-12-21 Mon>--<2026-12-23 Wed>',
+		'SCHEDULED: <%%(diary-float t 4 2)>',
+		'DEADLINE: <2026-12-24 Thu> (soft)',
+	];
+	const now = { date: '2026-12-22', time: '13:05' };
+
+	for (const line of LINES)
+		it(`keeps the drawer attached: ${line}`, () => {
+			const src = `* TODO T\n${line}\n${DRAWER}Body\n`;
+			const h = (s: string) => scanFile('a.org', s).headlines[0]!;
+			expect(h(src).id).toBe('abc');
+			// Everything the app may write into the entry leaves the ID its own.
+			const after = [
+				setProperty(src, 0, 'Effort', '1:00'),
+				setPlanning(src, 0, 'DEADLINE', ts('2026-12-30')),
+				setPlanning(src, 0, 'SCHEDULED', ts('2026-12-30')),
+				setPlanning(src, 0, 'CLOSED', ts('2026-12-22', { active: false })),
+				setPlanning(src, 0, 'DEADLINE', null),
+				setPlanning(src, 0, 'SCHEDULED', null),
+				clockIn(src, 0, now),
+				addLogNote(src, 0, 'Note', null),
+			].map((changes) => apply(src, changes));
+			for (const out of after) {
+				expect(h(out).id, out).toBe('abc');
+				expect(out.match(/:PROPERTIES:/g)).toHaveLength(1);
+			}
+			expect(extractSubtree(src, 0, 'new')!.id).toBe('abc');
+			const bare = `* TODO T\n${line}\nBody\n`;
+			expect(apply(bare, setProperty(bare, 0, 'ID', 'x'))).toBe(
+				`* TODO T\n${line}\n:PROPERTIES:\n:ID:       x\n:END:\nBody\n`,
+			);
+		});
+
+	it('reads the first day of a range, and moves the range as one', () => {
+		const src = `* T\n${LINES[0]}\n`;
+		expect(getPlanning(src, 0).SCHEDULED?.date).toBe('2026-12-21');
+		expect(scanFile('a.org', src).headlines[0]!.scheduled?.date).toBe('2026-12-21');
+		expect(apply(src, setPlanning(src, 0, 'SCHEDULED', ts('2026-12-28')))).toBe(
+			'* T\nSCHEDULED: <2026-12-28 Mon>--<2026-12-30 Wed>\n',
+		);
+		expect(apply(src, setPlanning(src, 0, 'SCHEDULED', null))).toBe('* T\n');
+	});
+
+	it('adds to the line, and leaves what it does not read as written', () => {
+		const sexp = `* T\n${LINES[1]}\n`;
+		expect(getPlanning(sexp, 0).SCHEDULED).toBeNull();
+		expect(apply(sexp, setPlanning(sexp, 0, 'DEADLINE', ts('2026-12-30')))).toBe(
+			'* T\nDEADLINE: <2026-12-30 Wed> SCHEDULED: <%%(diary-float t 4 2)>\n',
+		);
+		expect(apply(sexp, setPlanning(sexp, 0, 'SCHEDULED', ts('2026-12-30')))).toBe(
+			'* T\nSCHEDULED: <2026-12-30 Wed>\n',
+		);
+		const soft = `* T\n${LINES[2]}\n`;
+		expect(apply(soft, setPlanning(soft, 0, 'SCHEDULED', ts('2026-12-30')))).toBe(
+			'* T\nDEADLINE: <2026-12-24 Thu> (soft) SCHEDULED: <2026-12-30 Wed>\n',
+		);
+	});
+
+	it('keeps a note when its date goes: after the drawer, so that stays the entry’s', () => {
+		const src = `* T\n${LINES[2]}\n${DRAWER}Body\n`;
+		expect(apply(src, setPlanning(src, 0, 'DEADLINE', null))).toBe(`* T\n${DRAWER}(soft)\nBody\n`);
+	});
+
+	it('of a word written twice, uses and edits the last, as org does', () => {
+		const src = '* T\nSCHEDULED: <2026-12-21 Mon> SCHEDULED: <2026-12-22 Tue>\n';
+		expect(getPlanning(src, 0).SCHEDULED?.date).toBe('2026-12-22');
+		expect(apply(src, setPlanning(src, 0, 'SCHEDULED', ts('2026-12-23')))).toBe(
+			'* T\nSCHEDULED: <2026-12-21 Mon> SCHEDULED: <2026-12-23 Wed>\n',
+		);
+		expect(apply(src, setPlanning(src, 0, 'SCHEDULED', null))).toBe('* T\n');
 	});
 });

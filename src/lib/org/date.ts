@@ -110,6 +110,27 @@ export function shiftDate(iso: string, value: number, unit: TimeUnit): string {
 	}
 }
 
+/**
+ * How many whole steps of `value` `unit`s can be taken from `from` without
+ * passing `to` (0 when it's not later): where to start looking for a repeat
+ * near `to`, however long ago the first one was. Months and years may be one
+ * short, as their days are clamped.
+ */
+export function stepsTowards(from: string, to: string, value: number, unit: TimeUnit): number {
+	if (unit === 'm' || unit === 'y') {
+		const a = parseDate(from);
+		const b = parseDate(to);
+		if (!a || !b) return 0;
+		const months = (b.year - a.year) * 12 + b.month - a.month;
+		return Math.max(0, Math.floor(months / (unit === 'y' ? value * 12 : value)) - 1);
+	}
+	const days = toDayNumber(to) - toDayNumber(from);
+	const steps = Math.floor(
+		unit === 'h' ? (days * 24) / value : days / (unit === 'w' ? value * 7 : value),
+	);
+	return Math.max(0, steps || 0);
+}
+
 /** Lexicographic comparison is correct for `YYYY-MM-DD`; this also tolerates blanks. */
 export function compareDates(a: string, b: string): number {
 	return a < b ? -1 : a > b ? 1 : 0;
