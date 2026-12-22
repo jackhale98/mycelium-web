@@ -9,6 +9,8 @@
 /// Hashed build files never change, so they come from the store first. Notes
 /// themselves live in the browser's own storage, not here; requests to other
 /// sites (git hosts, cloud storage, the sync worker) are left alone.
+/// What's stored is always one whole build: a newer page is shown when the
+/// network has it, but stored only with its own files, by the next worker.
 
 const VERSION = '__VERSION__';
 /** Paths relative to the site's base. */
@@ -26,7 +28,15 @@ self.addEventListener('install', (event) => {
 	event.waitUntil(
 		caches
 			.open(CACHE)
-			.then((cache) => cache.addAll(FILES.map(url)))
+			// Straight from the server: the browser's own cache may still hold the last build's
+			// pages. (Hashed files never change, so any copy of those will do.)
+			.then((cache) =>
+				cache.addAll(
+					FILES.map((f) =>
+						f.startsWith('_astro/') ? url(f) : new Request(url(f), { cache: 'reload' }),
+					),
+				),
+			)
 			.then(() => self.skipWaiting()),
 	);
 });
@@ -55,10 +65,7 @@ function pageKey(requestUrl) {
 
 async function page(request) {
 	const key = pageKey(request.url);
-	const network = fetch(request).then(async (response) => {
-		if (key && response.ok) await (await caches.open(CACHE)).put(key, response.clone());
-		return response;
-	});
+	const network = fetch(request);
 	if (!key) return network;
 	const match = await caches.match(key, MATCH);
 	if (!match) return network;
@@ -124,6 +131,25 @@ self.addEventListener('push', (event) => {
 				data: { url: url(`app/${r.url ?? ''}`) },
 			}),
 		),
+	);
+});
+
+// The browser replaced this device's push address: ask for a new one, and have the
+// app (now if it's open, else on the next visit) send its reminders there.
+self.addEventListener('pushsubscriptionchange', (event) => {
+	const options = event.oldSubscription?.options;
+	event.waitUntil(
+		(async () => {
+			if (!event.newSubscription && options?.applicationServerKey)
+				await self.registration.pushManager
+					.subscribe({
+						userVisibleOnly: true,
+						applicationServerKey: options.applicationServerKey,
+					})
+					.catch(() => {});
+			for (const w of await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
+				w.postMessage({ type: 'push-changed' });
+		})(),
 	);
 });
 
