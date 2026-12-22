@@ -112,3 +112,25 @@ describe('timestampDates', () => {
 		]);
 	});
 });
+
+describe('repeats', () => {
+	it('of a habit with a longest interval recur and remind like any other', () => {
+		const ts = parseTimestamp('<2026-10-27 Tue 07:00 .+1d/3d>')!;
+		expect(timestampDates(ts, '2026-10-29', '2026-10-31')).toEqual([
+			'2026-10-29',
+			'2026-10-30',
+			'2026-10-31',
+		]);
+		expect(upcomingReminders([item({ s: ts.raw })], opts)).toHaveLength(7);
+	});
+
+	it('are found however long ago they began', () => {
+		const from = (raw: string) => timestampDates(parseTimestamp(raw)!, '2026-10-29', '2026-10-31');
+		expect(from('<2001-01-01 Mon +1d>')).toEqual(['2026-10-29', '2026-10-30', '2026-10-31']);
+		expect(from('<1980-01-31 Thu +1m>')).toEqual(['2026-10-31']);
+		expect(from('<1996-10-30 Wed +1y>')).toEqual(['2026-10-30']);
+		// A date there never was doesn't go on for ever.
+		expect(from('<2026-02-30 Mon +1d>')).toEqual([]);
+		expect(upcomingReminders([item({ s: '<2001-01-01 Mon 09:00 +1d>' })], opts)).toHaveLength(7);
+	});
+});

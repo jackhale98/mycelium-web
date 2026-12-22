@@ -3,8 +3,17 @@
 /// Behaviour follows org.el (`org-todo`, `org-auto-repeat-maybe`) with Emacs'
 /// default options unless the vault or file says otherwise.
 
-import { addHours, compareDates, shiftDate } from './date';
+import {
+	addHours,
+	compareDates,
+	formatTime,
+	isValidDate,
+	parseTime,
+	shiftDate,
+	stepsTowards,
+} from './date';
 import { headlineAt, setTodoKeyword } from './headline';
+import { sequenceStart } from './keywords';
 import { addLogNote, entryEnd, startupLogSettings, stateNote } from './log';
 import { findPlanning, setPlanning } from './planning';
 import { getProperties, setProperty } from './properties';
@@ -34,37 +43,61 @@ export function parseRepeater(cookie: string | null | undefined): RepeaterCookie
 	};
 }
 
-function shiftOnce(
-	date: string,
-	time: string | null,
-	cookie: RepeaterCookie,
-): [string, string | null] {
-	if (cookie.unit === 'h') {
-		const shifted = addHours(date, time, cookie.value);
-		return [shifted.date, shifted.time];
-	}
-	return [shiftDate(date, cookie.value, cookie.unit), time];
+/**
+ * The timestamp `steps` repeats on. Repeats by the hour move the clock time
+ * too, and the end time with it (which stops at the end of the day).
+ */
+function shifted(ts: OrgTimestamp, cookie: RepeaterCookie, steps: number): OrgTimestamp {
+	const by = cookie.value * steps;
+	if (cookie.unit !== 'h') return withTimestamp(ts, { date: shiftDate(ts.date, by, cookie.unit) });
+	const start = addHours(ts.date, ts.time, by);
+	const end = ts.endTime ? addHours(ts.date, ts.endTime, by) : null;
+	return withTimestamp(ts, {
+		...start,
+		endTime: end && end.date > start.date ? '23:59' : (end?.time ?? null),
+	});
+}
+
+/** Is the timestamp still to come? A date without a time is over once its day begins, as in org. */
+function isAhead(ts: OrgTimestamp, now: OrgNow): boolean {
+	if (ts.date !== now.date) return compareDates(ts.date, now.date) > 0;
+	const time = ts.time ? parseTime(ts.time) : null;
+	const clock = now.time ? parseTime(now.time) : null;
+	return time !== null && clock !== null && time > clock;
 }
 
 /**
- * Next occurrence of a repeating timestamp:
- * `+1w` shifts once from the stored date, `++1w` shifts until strictly after
- * today, `.+1w` shifts from today.
+ * Next occurrence of a repeating timestamp (`org-auto-repeat-maybe`):
+ * `+1w` shifts once from the stored date; `++1w` shifts until it's ahead of
+ * now, date and time (at least once); `.+1w` shifts from today, and `.+4h`
+ * from this moment. Repeats by the hour need a time to count from: without
+ * one the timestamp stays where it is.
  */
 export function nextOccurrence(ts: OrgTimestamp, now: OrgNow): OrgTimestamp {
 	const cookie = parseRepeater(ts.repeater);
-	if (!cookie) return ts;
+	if (!cookie || !isValidDate(ts.date)) return ts;
+	const clock = ts.time ? parseTime(ts.time) : null;
+	if (cookie.unit === 'h' && clock === null && (ts.time || cookie.value < 24)) return ts;
+	if (cookie.type === 'cumulate') return shifted(ts, cookie, 1);
 	if (cookie.type === 'restart') {
-		const [date, time] = shiftOnce(now.date, ts.time, cookie);
-		return withTimestamp(ts, { date, time });
+		const time = cookie.unit === 'h' && ts.time ? (now.time ?? ts.time) : ts.time;
+		if (time === ts.time) return shifted(withTimestamp(ts, { date: now.date }), cookie, 1);
+		// The end keeps its distance from the start.
+		const length = (parseTime(ts.endTime ?? '') ?? 0) - (clock ?? 0);
+		const next = shifted(withTimestamp(ts, { date: now.date, time, endTime: null }), cookie, 1);
+		if (!ts.endTime) return next;
+		const end = Math.min(parseTime(next.time!)! + Math.max(0, length), 24 * 60 - 1);
+		return withTimestamp(next, { endTime: formatTime(end) });
 	}
-	let [date, time] = shiftOnce(ts.date, ts.time, cookie);
-	if (cookie.type === 'catch-up') {
-		for (let i = 0; i < 10000 && compareDates(date, now.date) <= 0; i += 1) {
-			[date, time] = shiftOnce(date, time, cookie);
-		}
+	// Jump to just before now, so an old date doesn't take thousands of steps.
+	let steps = Math.max(1, stepsTowards(ts.date, now.date, cookie.value, cookie.unit) - 1);
+	let next = shifted(ts, cookie, steps);
+	while (!isAhead(next, now)) {
+		next = shifted(ts, cookie, (steps += 1));
+		// Past the year 9999 (`++9999999y`): there's no such date to move to.
+		if (!isValidDate(next.date)) return ts;
 	}
-	return withTimestamp(ts, { date, time });
+	return next;
 }
 
 export interface TodoChangeOptions {
@@ -107,7 +140,7 @@ function repeatingTimestamps(source: string, from: number, to: number) {
  * - leaving a done state removes `CLOSED:`;
  * - completing a repeating task instead shifts every repeating timestamp in
  *   the entry, drops a non-repeating SCHEDULED, returns the task to
- *   `REPEAT_TO_STATE` (or the first TODO keyword), and with `logRepeat` (or
+ *   `REPEAT_TO_STATE` (or the first state of its own keyword sequence), and with `logRepeat` (or
  *   for a habit, always) sets `LAST_REPEAT` and logs the transition;
  * - `#+TODO:` markers such as `DONE(d!)` or `WAIT(w@/!)` log state notes.
  */
@@ -144,7 +177,9 @@ export function changeTodoState(
 			const logRepeat = log.logRepeat || props['STYLE']?.trim() === 'habit';
 			const all = [...config.todoKeywords, ...config.doneKeywords];
 			const back =
-				requested && all.includes(requested) ? requested : (config.todoKeywords[0] ?? null);
+				requested && all.includes(requested)
+					? requested
+					: (sequenceStart(source, keyword!, config) ?? config.todoKeywords[0] ?? null);
 			const planning = findPlanning(lines, h);
 			const scheduled = planning?.entries.find((e) => e.kind === 'SCHEDULED');
 			const result = runEdits(source, [
