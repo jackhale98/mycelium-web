@@ -1,13 +1,17 @@
 <script lang="ts">
 	import Icon from '../components/Icon.svelte';
 	import { href, router } from '../router.svelte';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { onNewDay, todayDate } from '../today.svelte';
 
-	const today = localNow().date;
+	const today = $derived(todayDate());
 	const MONTHS_PER_PAGE = 6;
 	let pages = $state(1);
 	let filter = $state('');
-	let jump = $state(today);
+	let jump = $state(todayDate());
+	onNewDay((was, now) => {
+		if (jump === was) jump = now;
+	});
 
 	interface Day {
 		date: string;

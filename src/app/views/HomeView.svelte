@@ -4,11 +4,12 @@
 	import { groupAgenda } from '../agenda';
 	import { href } from '../router.svelte';
 	import { describeTarget, templatePrompts } from '$lib/org';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { currentHour, todayDate } from '../today.svelte';
 	import { addDays } from '$lib/org';
 	import { longDate, relativeDay } from '../util';
 
-	const today = localNow().date;
+	const today = $derived(todayDate());
 	/** A week since the last weekly review (or none yet, with tasks to review). */
 	const reviewDue = $derived(!app.lastReview || app.lastReview <= addDays(today, -7));
 	let draft = $state('');
@@ -50,15 +51,12 @@
 			.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 	});
 
-	const hour = new Date().getHours();
-	const greeting =
-		hour < 5
-			? 'Good night'
-			: hour < 12
-				? 'Good morning'
-				: hour < 18
-					? 'Good afternoon'
-					: 'Good evening';
+	const greeting = $derived.by(() => {
+		const hour = currentHour();
+		if (hour < 5) return 'Good night';
+		if (hour < 12) return 'Good morning';
+		return hour < 18 ? 'Good afternoon' : 'Good evening';
+	});
 
 	const first = $derived(app.captureTemplates[0]);
 	/** The first template opens the sheet when it needs more than the text (prompts, a title). */
@@ -77,8 +75,8 @@
 	}
 
 	function more() {
-		app.captureSheet = { text: draft };
-		draft = '';
+		// The draft stays here until it's captured: closing the sheet keeps it.
+		app.captureSheet = { text: draft, saved: () => (draft = '') };
 	}
 
 	$effect(() => {

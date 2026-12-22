@@ -4,7 +4,8 @@
 	// reads quick adds; the built-in one if none does), with what it
 	// understood shown as chips while typing.
 	import { DEFAULT_CAPTURE_TEMPLATES, type CaptureTemplate } from '$lib/org';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import Icon from './Icon.svelte';
 	import QuickAddChips from './QuickAddChips.svelte';
 
@@ -25,10 +26,7 @@
 		app.captureTemplates.find((t) => t.parse && t.type === 'entry') ??
 			DEFAULT_CAPTURE_TEMPLATES.find((t) => t.id === 'task')!,
 	);
-	const today = $derived.by(() => {
-		void app.rev;
-		return localNow().date;
-	});
+	const today = $derived(todayDate());
 	const quick = $derived(text.trim() ? app.quickAdd(text, keep) : null);
 
 	function add(e: SubmitEvent) {

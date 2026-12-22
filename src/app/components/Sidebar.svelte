@@ -1,20 +1,23 @@
 <script lang="ts">
 	import { serviceLabel } from '$lib/sync/services';
 	import { href, router } from '../router.svelte';
-	import { app, localNow, TEXT_SIZES, type ThemeChoice } from '../state.svelte';
+	import { app, TEXT_SIZES, type ThemeChoice } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Logo from './Logo.svelte';
 	import GitControl from './GitControl.svelte';
 
-	const today = localNow().date;
+	const today = $derived(todayDate());
 	const route = $derived(router.route);
 
-	const nav: {
-		label: string;
-		icon: IconName;
-		href: string;
-		match: (r: typeof route) => boolean;
-	}[] = [
+	const nav = $derived<
+		{
+			label: string;
+			icon: IconName;
+			href: string;
+			match: (r: typeof route) => boolean;
+		}[]
+	>([
 		{ label: 'Home', icon: 'home', href: href.home(), match: (r) => r.name === 'home' },
 		{ label: 'Today', icon: 'calendar', href: href.daily(today), match: (r) => r.name === 'daily' },
 		{ label: 'Dailies', icon: 'inbox', href: href.dailies(), match: (r) => r.name === 'dailies' },
@@ -24,7 +27,7 @@
 		{ label: 'Graph', icon: 'graph', href: href.graph(), match: (r) => r.name === 'graph' },
 		{ label: 'Tags', icon: 'tag', href: href.tags(), match: (r) => r.name === 'tags' },
 		{ label: 'Changes', icon: 'commit', href: href.changes(), match: (r) => r.name === 'changes' },
-	];
+	]);
 
 	const notes = $derived.by(() => {
 		void app.rev;

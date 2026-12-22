@@ -34,6 +34,7 @@
 		type PlanBlock,
 	} from '../planner';
 	import { app, localNow } from '../state.svelte';
+	import { onNewDay } from '../today.svelte';
 	import Icon from './Icon.svelte';
 
 	let { today, keep }: { today: string; keep: (item: AgendaItem) => boolean } = $props();
@@ -72,6 +73,9 @@
 
 	// svelte-ignore state_referenced_locally
 	let date = $state(today);
+	onNewDay((was, now) => {
+		if (date === was) date = now;
+	});
 	const dates = $derived(
 		view === 'week' ? Array.from({ length: 7 }, (_, n) => addDays(weekStart(date), n)) : [date],
 	);
