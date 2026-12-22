@@ -14,8 +14,21 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
+      # The worker's types and tests run with the app's tools.
+      - run: npm ci
+      - run: npx tsc --noEmit -p worker
+      - run: npx vitest run worker
+      # Wrangler, at the version in worker/package-lock.json.
+      - run: npm ci
+        working-directory: worker
+      - run: npm run build
+        working-directory: worker
       - name: Deploy
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx --yes wrangler@4 deploy
+        run: npm run deploy
