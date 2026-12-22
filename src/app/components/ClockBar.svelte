@@ -71,7 +71,9 @@
 	<div class="clockbar done" role="status" aria-live="polite" bind:this={bar}>
 		<Icon name={undo.icon ?? 'clock'} size={15} />
 		<span class="title">{undo.text}</span>
-		<button type="button" class="btn small" onclick={() => app.undoClock()}>Undo</button>
+		{#if !undo.note}
+			<button type="button" class="btn small" onclick={() => app.undoClock()}>Undo</button>
+		{/if}
 		<button type="button" class="x" aria-label="Dismiss" onclick={() => (app.clockUndo = null)}
 			><Icon name="close" size={14} /></button
 		>
