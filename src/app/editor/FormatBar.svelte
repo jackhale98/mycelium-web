@@ -222,6 +222,11 @@
 		user-select: none;
 	}
 	@media (min-width: 961px) {
+		/* Beside a side panel there may not be room for one row. */
+		.scroll {
+			flex-wrap: wrap;
+			justify-content: center;
+		}
 		button {
 			min-width: 2.2rem;
 			height: 2.2rem;
@@ -267,7 +272,7 @@
 	@media (max-width: 960px) {
 		.format-bar {
 			position: fixed;
-			inset: auto 0 0 0;
+			inset: auto 0 var(--nav-h, 0px) 0;
 			z-index: 45;
 			display: none;
 			width: auto;

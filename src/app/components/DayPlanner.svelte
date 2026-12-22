@@ -1023,7 +1023,8 @@
 		margin-top: 0.25rem;
 	}
 	.day-label {
-		min-width: 12rem;
+		flex: 0 1 12rem;
+		min-width: 0;
 		font-weight: 650;
 		text-align: center;
 	}

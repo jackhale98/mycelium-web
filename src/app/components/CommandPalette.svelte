@@ -332,6 +332,7 @@
 	}
 	.field {
 		display: flex;
+		flex-direction: row;
 		align-items: center;
 		gap: 0.75rem;
 		padding: 0 1rem;
@@ -386,7 +387,7 @@
 	}
 	.sub {
 		overflow: hidden;
-		color: var(--text-faint);
+		color: var(--text-muted);
 		font-size: 0.8rem;
 		text-overflow: ellipsis;
 		white-space: nowrap;

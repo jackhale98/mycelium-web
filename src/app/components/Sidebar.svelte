@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { serviceLabel } from '$lib/sync/services';
 	import { href, router } from '../router.svelte';
+	import { modKey } from '../util';
 	import { app, localNow, TEXT_SIZES, type ThemeChoice } from '../state.svelte';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Logo from './Logo.svelte';
@@ -82,7 +83,7 @@
 	<button type="button" class="search" onclick={() => (app.paletteOpen = true)}>
 		<Icon name="search" size={16} />
 		<span>Search</span>
-		<kbd>⌘K</kbd>
+		<kbd>{modKey}K</kbd>
 	</button>
 
 	<nav aria-label="Main">

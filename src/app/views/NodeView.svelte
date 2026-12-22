@@ -498,24 +498,27 @@
 	   whatever room the buttons leave (and wraps), so they never overlap. */
 	.node-header {
 		position: relative;
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		display: flex;
+		flex-wrap: wrap;
 		column-gap: 0.75rem;
 		margin-bottom: 2rem;
 	}
 	.node-header > :global(*) {
-		grid-column: 1 / -1;
+		flex: 0 0 100%;
+		order: 3;
+		min-width: 0;
 	}
+	/* Beside the breadcrumbs, or below them where large text leaves too little room. */
 	.node-header > .toolbar {
 		position: static;
-		grid-column: 2;
-		grid-row: 1;
+		flex: none;
+		order: 2;
 		align-self: start;
-		margin-top: -0.35rem;
+		margin: -0.35rem 0 0 auto;
 	}
 	.node-header > .crumbs {
-		grid-column: 1;
-		grid-row: 1;
+		flex: 1 1 6rem;
+		order: 1;
 		padding-right: 0;
 	}
 	/* Narrow screens: secondary buttons show just their icon (the label stays for screen readers). */

@@ -364,21 +364,20 @@
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
-	/* Narrow phones: one row, the width shared out, so all six fit. */
+	/* Narrow phones: one row, the width shared out, so all six fit (two rows with large text). */
 	@media (max-width: 560px) {
 		/* The switcher sits just under the title: more room for the agenda. */
 		header h1 {
 			margin-bottom: 0.25rem;
 		}
 		.mode {
-			flex-wrap: nowrap;
 			width: 100%;
 			margin-left: 0;
 		}
 		.mode button {
 			flex: 1 1 0;
 			justify-content: center;
-			min-width: 0;
+			min-width: max-content;
 			padding: 0 0.25rem;
 			font-size: 0.8rem;
 		}
@@ -399,9 +398,7 @@
 		font-size: 0.88rem;
 	}
 	.stuck-settings summary {
-		min-height: 2.25rem;
-		display: flex;
-		align-items: center;
+		padding-block: 0.4rem;
 		color: var(--text-2);
 		font-weight: 600;
 		cursor: pointer;

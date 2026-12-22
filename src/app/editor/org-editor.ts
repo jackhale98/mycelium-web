@@ -704,7 +704,7 @@ export function createEditor(
 					if (u.docChanged || u.selectionSet || u.focusChanged) hooks.onCursor?.(u.view);
 				}),
 				// Keep the cursor clear of the formatting bar floating above the keyboard.
-				EditorView.scrollMargins.of(() => ({ bottom: 64 })),
+				EditorView.scrollMargins.of(() => ({ bottom: 64 + navHeight() })),
 				theme,
 			],
 		}),
@@ -712,6 +712,9 @@ export function createEditor(
 	linkCommands.set(view, link);
 	return view;
 }
+
+/** How much of the screen the phone's bottom bar takes (the formatting bar sits on top of it). */
+const navHeight = () => parseFloat(document.documentElement.style.getPropertyValue('--nav-h')) || 0;
 
 const linkCommands = new WeakMap<EditorView, (view: EditorView) => boolean>();
 

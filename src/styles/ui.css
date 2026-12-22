@@ -211,3 +211,14 @@ select.input {
 		font-size: max(16px, 1rem) !important;
 	}
 }
+
+/* Large text on a phone: a long button wraps rather than run off the screen. */
+@media (max-width: 720px) {
+	.row > .btn:not(.small) {
+		height: auto;
+		min-height: 2.4rem;
+		max-width: 100%;
+		padding-block: 0.35rem;
+		white-space: normal;
+	}
+}

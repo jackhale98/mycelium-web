@@ -316,9 +316,10 @@
 		position: absolute;
 		top: 0.35rem;
 		right: 0.5rem;
+		border-color: color-mix(in oklab, currentColor 45%, transparent);
+		background: none;
 		color: inherit;
 		font-size: 0.66rem;
-		opacity: 0.55;
 	}
 	.link {
 		display: block;

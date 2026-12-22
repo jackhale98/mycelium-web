@@ -46,6 +46,12 @@
 		};
 	});
 
+	// The formatting bar sits on top of this one, when both show.
+	let height = $state(0);
+	$effect(() => {
+		document.documentElement.style.setProperty('--nav-h', `${height}px`);
+	});
+
 	// The search button: tap to search, swipe up (or long-press) to capture.
 	const SWIPE = 28;
 	let startY: number | null = null;
@@ -90,7 +96,7 @@
 	}
 </script>
 
-<nav class="bar" class:typing aria-label="Quick navigation">
+<nav class="bar" class:typing bind:offsetHeight={height} aria-label="Quick navigation">
 	<a href={href.home()} aria-current={route.name === 'home' ? 'page' : undefined}
 		><Icon name="home" size={20} /><span>Home</span></a
 	>
@@ -152,13 +158,15 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 0.15rem;
-		min-width: 3.5rem;
+		/* An equal share of the width, so all five fit at any text size. */
+		flex: 1 1 0;
+		min-width: 0;
 		padding: 0.3rem 0.25rem;
 		border: 0;
 		border-radius: 10px;
 		background: none;
 		color: var(--text-muted);
-		font-size: 0.66rem;
+		font-size: min(0.66rem, 4.2vw);
 		font-weight: 550;
 		text-decoration: none;
 	}
@@ -168,6 +176,7 @@
 	.search {
 		position: relative;
 		display: grid;
+		flex: none;
 		place-items: center;
 		touch-action: none;
 		user-select: none;

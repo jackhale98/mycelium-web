@@ -354,7 +354,10 @@
 				So <code>2d</code> is {(app.effortUnits['d']! * 2) / 60} hours of work. For Emacs to read durations
 				the same way, add this to its configuration:
 			</p>
-			<pre class="lisp"><code>{orgDurationUnitsLisp(app.effortUnits)}</code></pre>
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls sideways) -->
+			<pre class="lisp" tabindex="0" role="region" aria-label="Emacs configuration"><code
+					>{orgDurationUnitsLisp(app.effortUnits)}</code
+				></pre>
 			<button
 				type="button"
 				class="btn small"
@@ -775,18 +778,18 @@
 		font-size: 0.82rem;
 	}
 	/* A checkbox and its words on one line; long words wrap beside the box. */
+	/* The box hangs beside the text, which wraps as one paragraph. */
 	.check {
-		display: flex;
-		align-items: flex-start;
-		gap: 0.6rem;
+		display: block;
+		padding-left: 1.7rem;
 		font-size: 0.9rem;
 		line-height: 1.45;
 	}
 	.check input {
-		flex: none;
+		float: left;
 		width: 1.1rem;
 		height: 1.1rem;
-		margin: 0.12rem 0 0;
+		margin: 0.12rem 0 0 -1.7rem;
 		accent-color: var(--accent);
 	}
 	.var {

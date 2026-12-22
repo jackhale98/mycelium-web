@@ -117,10 +117,7 @@
 		background: var(--surface);
 	}
 	.inline summary {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		min-height: 2.25rem;
+		padding-block: 0.45rem;
 		color: var(--text-2);
 		font-size: 0.86rem;
 		font-weight: 650;
@@ -130,6 +127,7 @@
 		margin-bottom: 0.25rem;
 	}
 	.count {
+		margin-left: 0.25rem;
 		color: var(--text-faint);
 		font-weight: 600;
 	}

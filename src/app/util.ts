@@ -104,3 +104,7 @@ export function reloadForUpdate(): void {
 	}
 	location.reload();
 }
+
+/** What to press with a letter for a shortcut, as this device writes it: `⌘` or `Ctrl `. */
+export const modKey =
+	typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl ';

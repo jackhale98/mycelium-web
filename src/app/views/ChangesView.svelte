@@ -562,6 +562,7 @@
 	}
 	.new-branch {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.4rem;
 	}
 	.new-branch .input {
@@ -760,7 +761,7 @@
 	}
 	.no {
 		padding-right: 0.5rem;
-		color: var(--text-faint);
+		color: var(--text-muted);
 		text-align: right;
 		user-select: none;
 	}
@@ -842,6 +843,9 @@
 		font-size: 0.76rem;
 	}
 	@media (max-width: 720px) {
+		.wide {
+			padding-inline: 1rem;
+		}
 		.remote {
 			margin-left: 0;
 		}
