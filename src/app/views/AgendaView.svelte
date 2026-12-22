@@ -22,6 +22,7 @@
 	} from '../agenda';
 	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
+	import { onNewDay, todayDate } from '../today.svelte';
 	import { usePane } from '../panes.svelte';
 	import { longDate } from '../util';
 	import { addDays } from '$lib/org';
@@ -34,7 +35,7 @@
 	let { query = '' }: { query?: string } = $props();
 	const pane = usePane();
 
-	const today = localNow().date;
+	const today = $derived(todayDate());
 	/** Touch screens, where tasks swipe. */
 	const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 	const storeKey = `mycelium:agenda-filter:${app.activeId}`;
@@ -52,12 +53,26 @@
 	let filter = $state<AgendaFilter>(initial());
 	const encoded = $derived(encodeFilter(filter));
 
-	// Following a link to the agenda while it's open (a saved view from the palette).
+	// Following a link to the agenda while it's open (a saved view from the
+	// palette). The same link again counts too, as the filter may have changed
+	// since: `pane.route` is new each time. Only a plain "Agenda" link leaves a
+	// filter made here alone.
+	let first = true;
 	let lastQuery = query;
 	$effect(() => {
-		if (query === lastQuery) return;
-		lastQuery = query;
-		if (query !== untrack(() => encoded)) filter = decodeFilter(query, app.vault);
+		void pane.route;
+		const next = query;
+		if (first) {
+			first = false;
+			return;
+		}
+		const again = next === lastQuery;
+		lastQuery = next;
+		untrack(() => {
+			if (next === encoded) return;
+			if (next || !again) filter = decodeFilter(next, app.vault);
+			else pane.replace(href.agenda(encoded));
+		});
 	});
 
 	// Keep the address bar and this browser's memory in step with the filters.
@@ -75,6 +90,7 @@
 
 	const compiled = $derived.by(() => {
 		void app.rev;
+		void today;
 		try {
 			return { keep: compileFilter(filter, app.vault, localNow()), error: null };
 		} catch (e) {
@@ -183,12 +199,16 @@
 			// Not remembered: fine.
 		}
 	}
-	let start = $state(weekStart(localNow().date));
+	let start = $state(weekStart(todayDate()));
+	onNewDay((was, now) => {
+		if (start === weekStart(was)) start = weekStart(now);
+	});
 
 	// Stuck projects (org's C-c a #): this vault's definition, or org's default.
 	const stuckSettings = $derived(stuckSettingsOf(app.activeVault?.stuckProjects));
 	const stuck = $derived.by(() => {
 		void app.rev;
+		void today;
 		if (mode !== 'stuck') return { items: [], error: null };
 		try {
 			return {

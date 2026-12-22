@@ -102,6 +102,7 @@ import {
 	type Mention,
 } from '$lib/vault/mentions';
 import { Vault } from '$lib/vault/vault';
+import { keepLength } from './keep-length';
 import { fromMinutes } from './planner';
 import { demoDay, demoSources } from './demo';
 import { href } from './router.svelte';
@@ -154,7 +155,7 @@ function readSwipeTray(): SwipeChoice[] {
 	);
 	return picks.length === 2 ? picks : [...DEFAULT_SWIPE_TRAY];
 }
-type UndoIcon = 'clock' | 'check' | 'calendar' | 'undo' | 'trash' | 'link';
+type UndoIcon = 'clock' | 'check' | 'calendar' | 'undo' | 'trash' | 'link' | 'flag' | 'alert';
 
 /** Something in the inbox: a top-level heading not yet done, with a little of its text. */
 export interface InboxItem extends HeadlineEntry {
@@ -200,6 +201,12 @@ export function localNow(): { date: string; time: string } {
 		date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
 		time: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
 	};
+}
+
+/** The text of the line starting at `pos`. */
+function lineTextAt(source: string, pos: number): string {
+	const end = source.indexOf('\n', pos);
+	return source.slice(pos, end === -1 ? source.length : end);
 }
 
 /** Where a capture landed. */
@@ -417,8 +424,11 @@ class AppState {
 	habitSheet = $state<{ path: string; pos: number } | null>(null);
 	/** A note's details sheet: rename, aliases, refs, extract. */
 	noteSheet = $state<{ id: string } | null>(null);
-	/** The quick capture sheet: open with a template chosen, and text to start from. */
-	captureSheet = $state<{ templateId?: string; text?: string } | null>(null);
+	/**
+	 * The quick capture sheet: open with a template chosen, and text to start
+	 * from; `saved` runs once it's captured (closing the sheet doesn't).
+	 */
+	captureSheet = $state<{ templateId?: string; text?: string; saved?: () => void } | null>(null);
 	/** "Saved to …" after a capture, with the note to open. */
 	captureNotice = $state<{ label: string; id: string | null; path: string } | null>(null);
 	/** Open the new-note dialog, optionally with a title. */
@@ -522,25 +532,24 @@ class AppState {
 	}
 
 	/**
-	 * Rename a keyword on every heading that uses it, in files that follow the
-	 * vault's keywords (files with their own `#+TODO:` are left alone). The
-	 * edits are ordinary uncommitted changes. Returns what was changed.
+	 * Rename keywords (old name → new) on every heading that uses them, in files
+	 * that follow the vault's keywords (files with their own `#+TODO:` are left
+	 * alone). All in one pass, from what each heading says now, so names can be
+	 * swapped or passed along. The edits are ordinary uncommitted changes.
+	 * Returns what was changed.
 	 */
-	renameKeyword(from: string, to: string): { files: number; headings: number } {
+	renameKeywords(names: ReadonlyMap<string, string>): { files: number; headings: number } {
 		let files = 0;
 		let headings = 0;
+		const message = `Rename TODO ${names.size === 1 ? 'keyword' : 'keywords'} ${[...names].map(([from, to]) => `${from} → ${to}`).join(', ')}`;
 		for (const file of [...this.vault.files.values()]) {
 			if (fileTodoKeywords(file.source)) continue;
-			const heads = file.index.headlines.filter((h) => h.todo === from);
+			const heads = file.index.headlines.filter((h) => h.todo && names.has(h.todo));
 			if (!heads.length) continue;
 			const changes = heads.flatMap((h) =>
-				setTodoKeyword(file.source, h.pos, to, file.index.keywords),
+				setTodoKeyword(file.source, h.pos, names.get(h.todo!)!, file.index.keywords),
 			);
-			this.#write(
-				file.path,
-				applyChanges(file.source, changes),
-				`Rename TODO keyword ${from} → ${to}`,
-			);
+			if (!this.#write(file.path, applyChanges(file.source, changes), message)) break;
 			files += 1;
 			headings += heads.length;
 		}
@@ -991,12 +1000,23 @@ class AppState {
 
 	// ------------------------------------------------------------------ edits
 
+	/** May this tab change the vault? If another one edits it, the banner says so. */
+	mayEdit(): boolean {
+		return this.#leading();
+	}
+
 	/**
 	 * Apply a new file text: update the model now, autosave to the working
-	 * tree in the background (and commit, if the vault auto-commits).
+	 * tree in the background (and commit, if the vault auto-commits). False,
+	 * with nothing changed, when another tab is editing this vault.
 	 */
-	#write(path: string, text: string | null, message: string, options: { inVault?: boolean } = {}) {
-		if (!this.#leading()) return;
+	#write(
+		path: string,
+		text: string | null,
+		message: string,
+		options: { inVault?: boolean } = {},
+	): boolean {
+		if (!this.#leading()) return false;
 		// Files beside the notes (archives) are saved but not indexed as notes.
 		const [file] = options.inVault === false ? [] : this.vault.apply([{ path, source: text }]);
 		this.#edits += 1;
@@ -1013,7 +1033,7 @@ class AppState {
 						this.#scheduleStatus();
 					})
 					.catch(() => undefined);
-			return;
+			return true;
 		}
 		this.#saving = this.#saving
 			.then(async () => {
@@ -1030,13 +1050,28 @@ class AppState {
 			.catch((e) => {
 				this.sync = { kind: 'error', message: `Could not save ${path}: ${describeGitError(e)}` };
 			});
+		return true;
 	}
 
-	#edit(path: string, changes: (source: string) => Change[], message: string) {
+	/** Change a file's text; false if it couldn't be (no change to make is fine). */
+	#edit(path: string, changes: (source: string) => Change[], message: string): boolean {
 		const file = this.vault.file(path);
-		if (!file) return;
+		if (!file) return false;
 		const next = applyChanges(file.source, changes(file.source));
-		if (next !== file.source) this.#write(path, next, message);
+		return next === file.source || this.#write(path, next, message);
+	}
+
+	/**
+	 * Where a new note goes: org-roam's timestamped name. Its time moves on a
+	 * second at a time past notes already there (two made at once).
+	 */
+	#newNotePath(title: string): string {
+		const at = new Date();
+		for (;;) {
+			const path = nodePath(this.layout, roamFileName(slugify(title) || 'note', at));
+			if (!this.vault.file(path)) return path;
+			at.setSeconds(at.getSeconds() + 1);
+		}
 	}
 
 	// ------------------------------------------------------------------ links
@@ -1156,7 +1191,7 @@ class AppState {
 		return dailyDate(this.layout, path) !== null;
 	}
 
-	/** Create the daily note for `date` if missing; returns its node id. */
+	/** Create the daily note for `date` if missing; returns its node id (null if it couldn't be). */
 	ensureDaily(date: string): string | null {
 		const path = this.dailyPath(date);
 		if (!this.vault.file(path))
@@ -1167,7 +1202,8 @@ class AppState {
 	/**
 	 * Create a new node file the way org-roam's default template does:
 	 * `%<%Y%m%d%H%M%S>-${slug}.org` with an `:ID:` drawer and `#+title:`.
-	 * Returns its id (an existing node with that title is reused).
+	 * Returns its id (an existing node with that title is reused), or null if
+	 * it couldn't be made.
 	 */
 	createNode(title: string, tags: string[] = []): string | null {
 		const clean = title.replace(/\s+/g, ' ').trim();
@@ -1175,9 +1211,8 @@ class AppState {
 		const existing = this.vault.titles.get(clean.toLowerCase());
 		if (existing) return existing;
 		const id = crypto.randomUUID();
-		const path = nodePath(this.layout, roamFileName(slugify(clean) || 'note', new Date()));
-		this.#write(path, newNodeSource(clean, id, { filetags: tags }), `Create ${clean}`);
-		return id;
+		const source = newNodeSource(clean, id, { filetags: tags });
+		return this.#write(this.#newNotePath(clean), source, `Create ${clean}`) ? id : null;
 	}
 
 	/** This vault's capture templates (Mycelium's defaults until it has its own). */
@@ -1217,6 +1252,7 @@ class AppState {
 		sections: Set<import('./settings-file').SettingsSection>,
 	) {
 		const { workflowKeywords } = await import('./settings-file');
+		if (!this.#leading()) throw new Error('another tab is editing this vault.');
 		// Plain data: IndexedDB can't store reactive proxies.
 		file = $state.snapshot(file) as typeof file;
 		if (sections.has('appearance') && file.appearance) {
@@ -1246,10 +1282,6 @@ class AppState {
 	}
 
 	/**
-	 * Capture with a template: expand it, then add it to today's daily note, a
-	 * file under a heading (created if missing), or a new note.
-	 */
-	/**
 	 * Read a quick-add line. `keep` names parts (by their words, any case) to
 	 * leave in the title as written, as their chips' × does.
 	 */
@@ -1261,6 +1293,11 @@ class AppState {
 		return at.length ? parseQuickAdd(text, { ...options, keep: at }) : first;
 	}
 
+	/**
+	 * Capture with a template: expand it, then add it to today's daily note, a
+	 * file under a heading (created if missing), or a new note. Null if
+	 * nothing was saved (so what was typed must stay).
+	 */
 	captureWith(
 		template: CaptureTemplate,
 		input: {
@@ -1287,9 +1324,9 @@ class AppState {
 			const title = (input.title ?? '').replace(/\s+/g, ' ').trim() || body.split('\n')[0]!.trim();
 			if (!title) return null;
 			const id = crypto.randomUUID();
-			const path = nodePath(this.layout, roamFileName(slugify(title) || 'note', new Date()));
+			const path = this.#newNotePath(title);
 			const text = newNodeSource(title, id) + (body.trim() ? `\n${body}\n` : '');
-			this.#write(path, text, `Capture ${template.name}: ${title}`);
+			if (!this.#write(path, text, `Capture ${template.name}: ${title}`)) return null;
 			return { path, id, label: title };
 		}
 		let path: string;
@@ -1320,16 +1357,17 @@ class AppState {
 		);
 		if (next === file.source) return null;
 		const label = target.kind === 'daily' ? "today's note" : (file.index.title ?? path);
-		this.#write(path, next, `Capture ${template.name} to ${label}`);
+		if (!this.#write(path, next, `Capture ${template.name} to ${label}`)) return null;
 		return { path, id: this.vault.fileNode(path)?.id ?? null, label };
 	}
 
-	toggleCheckbox(path: string, offset: number) {
+	/** Tick or untick a list item; false if it couldn't be (its box must go back). */
+	toggleCheckbox(path: string, offset: number): boolean {
 		const file = this.vault.file(path);
-		if (!file) return;
+		if (!file) return false;
 		const result = toggleCheckbox(file.source, offset);
-		if (result.steps.length > 0)
-			this.#write(path, result.text, `Update checklist in ${this.#title(path)}`);
+		if (result.steps.length === 0) return false;
+		return this.#write(path, result.text, `Update checklist in ${this.#title(path)}`);
 	}
 
 	setTodo(path: string, offset: number, keyword: string | null) {
@@ -1525,13 +1563,12 @@ class AppState {
 		const t = file && tableAt(file.source, offset);
 		if (!file || !t || file.source.slice(t.from, t.to) !== before) return false;
 		const text = formatTable(rows, t.indent, detectEol(file.source));
-		if (text !== before)
-			this.#write(
-				path,
-				applyChanges(file.source, [{ from: t.from, to: t.to, insert: text }]),
-				`Edit table in ${this.#title(path)}`,
-			);
-		return true;
+		if (text === before) return true;
+		return this.#write(
+			path,
+			applyChanges(file.source, [{ from: t.from, to: t.to, insert: text }]),
+			`Edit table in ${this.#title(path)}`,
+		);
 	}
 
 	/** Open the refile picker for a heading. */
@@ -1539,7 +1576,8 @@ class AppState {
 
 	/**
 	 * Move a subtree (org-refile): the last child of `target.pos`, or a
-	 * top-level tree at the end of `target.path` when `pos` is null.
+	 * top-level tree at the end of `target.path` when `pos` is null. False if
+	 * nothing was moved.
 	 */
 	refile(path: string, pos: number, target: { path: string; pos: number | null }): boolean {
 		const from = this.vault.file(path);
@@ -1553,9 +1591,7 @@ class AppState {
 		const message = `Refile ${title} → ${where}`;
 		if (path === target.path) {
 			const changes = refileWithin(from.source, pos, target.pos, from.index.keywords);
-			if (!changes) return false;
-			this.#write(path, applyChanges(from.source, changes), message);
-			return true;
+			return !!changes && this.#write(path, applyChanges(from.source, changes), message);
 		}
 		const r = refileAcross(
 			from.source,
@@ -1566,9 +1602,8 @@ class AppState {
 			to.index.keywords,
 		);
 		if (!r) return false;
-		this.#write(target.path, applyChanges(to.source, r.target), message);
-		this.#write(path, applyChanges(from.source, r.source), message);
-		return true;
+		if (!this.#write(target.path, applyChanges(to.source, r.target), message)) return false;
+		return this.#write(path, applyChanges(from.source, r.source), message);
 	}
 
 	/**
@@ -1576,21 +1611,53 @@ class AppState {
 	 * default `<file>_archive` beside the file. Returns where it went, or an
 	 * error message.
 	 */
-	async archive(path: string, pos: number): Promise<{ to: string } | { error: string }> {
+	archive(path: string, pos: number): Promise<{ to: string } | { error: string }> {
 		const file = this.vault.file(path);
+		if (!file) return Promise.resolve({ error: 'File not found' });
+		const line = lineTextAt(file.source, pos);
+		// One at a time: two at once would each add to the archive as it was before.
+		const run = this.#archiving.then(() => this.#archive(path, pos, line));
+		this.#archiving = run.catch(() => undefined);
+		return run;
+	}
+	#archiving: Promise<unknown> = Promise.resolve();
+
+	/** `line` is the heading's own line: how to tell it's still the one at `pos`. */
+	async #archive(
+		path: string,
+		pos: number,
+		line: string,
+	): Promise<{ to: string } | { error: string }> {
 		const ws = this.#ws;
-		if (!file) return { error: 'File not found' };
 		if (!ws) return { error: "The demo's storage isn't ready yet; try again in a moment." };
+		if (!this.#leading()) return { error: 'Another tab is editing this vault.' };
+		await this.flush();
+		const locate = (source: string) =>
+			archiveLocation(source, pos, path, this.#keywords(path)).file;
+		const target = locate(this.vault.file(path)?.source ?? '');
+		let stored: string | null = null;
+		if (target && !this.vault.file(target)) {
+			try {
+				stored = await ws.readText(target);
+			} catch {
+				// It may be there: never write over it as if it were empty.
+				return { error: `${target} can’t be read.` };
+			}
+		}
+		// Notes may have changed (or another vault opened) while that was read:
+		// work from what they say now.
+		const file = this.vault.file(path);
+		if (!file || this.#ws !== ws) return { error: 'File not found' };
+		if (lineTextAt(file.source, pos) !== line) {
+			const same = file.index.headlines.filter((h) => lineTextAt(file.source, h.pos) === line);
+			if (same.length !== 1) return { error: 'The note has just changed; try again.' };
+			pos = same[0]!.pos;
+		}
+		if (locate(file.source) !== target) return { error: 'The note has just changed; try again.' };
 		const kw = file.index.keywords;
 		const entry = file.index.headlines.find((h) => h.pos === pos);
 		const h = headlineAt(file.source, pos, kw);
 		const own = h?.tags?.values ?? [];
-		const location = archiveLocation(file.source, pos, path, kw);
-		await this.flush();
-		const existing = location.file
-			? (this.vault.file(location.file)?.source ??
-				(await ws.readText(location.file).catch(() => null)))
-			: null;
 		const r = archiveSubtree(
 			file.source,
 			pos,
@@ -1606,15 +1673,16 @@ class AppState {
 						.replace(/\.org$/i, ''),
 				inheritedTags: (entry?.tags ?? []).filter((t) => !own.includes(t)),
 			},
-			existing,
+			target ? (this.vault.file(target)?.source ?? stored) : null,
 			kw,
 		);
 		if (!r) return { error: 'Nothing to archive here' };
 		const message = `Archive ${h?.title.value ?? 'heading'}`;
-		if (r.archivePath && r.archiveText !== null)
-			this.#write(r.archivePath, r.archiveText, message, {
-				inVault: /\.org$/i.test(r.archivePath),
-			});
+		if (r.archivePath && r.archiveText !== null) {
+			const inVault = /\.org$/i.test(r.archivePath);
+			if (!this.#write(r.archivePath, r.archiveText, message, { inVault }))
+				return { error: 'Another tab is editing this vault.' };
+		}
 		this.#write(path, applyChanges(file.source, r.source), message);
 		return { to: r.archivePath ?? path };
 	}
@@ -1697,7 +1765,14 @@ class AppState {
 		after: string;
 		text: string;
 		icon?: UndoIcon;
+		/** Only says something (an undo that couldn't be): there's nothing to undo. */
+		note?: boolean;
 	} | null>(null);
+
+	/** Say something in the clock bar for a few seconds. */
+	say(text: string) {
+		this.clockUndo = { path: '', before: '', after: '', text, icon: 'alert', note: true };
+	}
 
 	#undoable(path: string, text: string, run: () => void, icon?: UndoIcon) {
 		const before = this.vault.file(path)?.source;
@@ -1785,6 +1860,17 @@ class AppState {
 		);
 	}
 
+	/** Set or clear a task's priority, undoable for a few seconds. */
+	setPriorityUndoable(path: string, offset: number, priority: string | null) {
+		const title = this.#headingTitle(path, offset);
+		this.#undoable(
+			path,
+			`${priority ? `Priority ${priority}` : 'No priority'}: ${title}`,
+			() => this.setPriority(path, offset, priority),
+			'flag',
+		);
+	}
+
 	/** Delete a heading and everything under it, undoable for a few seconds. */
 	deleteHeading(path: string, offset: number) {
 		const title = this.#headingTitle(path, offset);
@@ -1813,8 +1899,10 @@ class AppState {
 		const heads = file.index.headlines;
 		return inboxEntries(heads, file.index.keywords.doneKeywords).map((h) => {
 			const next = heads.find((o) => o.pos > h.pos)?.pos ?? file.source.length;
+			// The file may end on the heading's own line, with nothing under it.
+			const eol = file.source.indexOf('\n', h.pos);
 			const body = file.source
-				.slice(file.source.indexOf('\n', h.pos) + 1, next)
+				.slice(eol === -1 ? next : eol + 1, next)
 				.split('\n')
 				.filter((l) => !/^\s*(?:(?:SCHEDULED|DEADLINE|CLOSED):|:[\w-]+:\s*$|:END:)/i.test(l))
 				.join('\n')
@@ -1943,12 +2031,13 @@ class AppState {
 		return this.activeVault?.workHours ?? DEFAULT_WORK_HOURS;
 	}
 
-	/** Put back the last undoable change (if the file hasn't changed since). */
+	/** Put back the last undoable change, or say why not (the file has changed since). */
 	undoClock() {
 		const u = this.clockUndo;
-		this.clockUndo = null;
-		if (u && this.vault.file(u.path)?.source === u.after)
-			this.#write(u.path, u.before, 'Undo clock change');
+		if (!u || u.note) return;
+		if (this.vault.file(u.path)?.source !== u.after)
+			return this.say(`Can’t undo: ${this.#title(u.path)} has changed since`);
+		if (this.#write(u.path, u.before, `Undo “${u.text}”`)) this.clockUndo = null;
 	}
 
 	#clockMinutes(path: string, heading: number): number | null {
@@ -1994,24 +2083,26 @@ class AppState {
 		};
 	}
 
-	setTitle(path: string, offset: number, title: string) {
+	setTitle(path: string, offset: number, title: string): boolean {
 		const kw = this.vault.file(path)?.index.keywords;
-		this.#edit(
+		return this.#edit(
 			path,
 			(s) => setHeadlineTitle(s, offset, title, kw),
 			`Retitle heading in ${this.#title(path)}`,
 		);
 	}
 
-	/** Open the note that owns a heading in the editor, with the cursor on it. */
 	/**
 	 * Open a heading in the source editor at its line, in whichever file it
-	 * is (a note, or a file without an ID such as the inbox): where to go.
+	 * is (a note, or a file without an ID such as the inbox): where to go
+	 * (to read it, if another tab is editing the vault).
 	 */
 	editHeading(path: string, pos: number): string {
 		const owner = this.vault.file(path)?.index.headlines.find((h) => h.pos === pos)?.ownerId;
-		this.editAt = pos;
-		this.editing = true;
+		if (this.mayEdit()) {
+			this.editAt = pos;
+			this.editing = true;
+		}
 		return owner ? href.node(owner) : href.file(path);
 	}
 
@@ -2043,21 +2134,29 @@ class AppState {
 		);
 	}
 
-	setTags(path: string, offset: number, tags: string[]) {
+	setTags(path: string, offset: number, tags: string[]): boolean {
 		const kw = this.vault.file(path)?.index.keywords;
-		this.#edit(path, (s) => setHeadlineTags(s, offset, tags, kw), `Tag ${this.#title(path)}`);
+		return this.#edit(
+			path,
+			(s) => setHeadlineTags(s, offset, tags, kw),
+			`Tag ${this.#title(path)}`,
+		);
 	}
 
-	/** Set or clear a SCHEDULED/DEADLINE date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`), keeping repeaters. */
-	setPlanningDate(path: string, offset: number, kind: PlanningKind, input: string | null) {
+	/**
+	 * Set or clear a SCHEDULED/DEADLINE date (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`),
+	 * keeping repeaters and, unless the input has an end time of its own, how
+	 * long it lasts (`10:00-11:30`).
+	 */
+	setPlanningDate(path: string, offset: number, kind: PlanningKind, input: string | null): boolean {
 		const kw = this.vault.file(path)?.index.keywords;
-		this.#edit(
+		return this.#edit(
 			path,
 			(s) => {
 				if (!input) return setPlanning(s, offset, kind, null, kw);
 				const base = getPlanning(s, offset, kw)[kind];
 				const ts = parseTimestampInput(input, base, { active: kind !== 'CLOSED' });
-				return ts ? setPlanning(s, offset, kind, ts, kw) : [];
+				return ts ? setPlanning(s, offset, kind, keepLength(ts, base), kw) : [];
 			},
 			`${input ? 'Set' : 'Clear'} ${kind.toLowerCase()} in ${this.#title(path)}`,
 		);
@@ -2096,12 +2195,12 @@ class AppState {
 		const existing = getProperty(file.source, offset, 'ID', file.index.keywords);
 		if (existing) return existing;
 		const id = crypto.randomUUID();
-		this.#edit(
+		const made = this.#edit(
 			path,
 			(s) => setProperty(s, offset, 'ID', id, file.index.keywords),
 			`Make a node in ${this.#title(path)}`,
 		);
-		return id;
+		return made ? id : null;
 	}
 
 	/** Give a whole file an `:ID:` (a drawer at the top, as org-roam writes it), making it a note. */
@@ -2111,12 +2210,12 @@ class AppState {
 		const existing = getProperty(file.source, null, 'ID', file.index.keywords);
 		if (existing) return existing;
 		const id = crypto.randomUUID();
-		this.#edit(
+		const made = this.#edit(
 			path,
 			(s) => setProperty(s, null, 'ID', id, file.index.keywords),
 			`Make ${this.#title(path)} a note`,
 		);
-		return id;
+		return made ? id : null;
 	}
 
 	/** A note's aliases or refs (`ROAM_ALIASES`, `ROAM_REFS`) as written. */
@@ -2129,13 +2228,13 @@ class AppState {
 	}
 
 	/** Replace a note's aliases or refs (org-roam-alias-add/-remove, -ref-add/-remove). */
-	setRoamValues(id: string, key: 'ROAM_ALIASES' | 'ROAM_REFS', values: string[]) {
+	setRoamValues(id: string, key: 'ROAM_ALIASES' | 'ROAM_REFS', values: string[]): boolean {
 		const node = this.vault.node(id);
 		const file = node && this.vault.file(node.file);
-		if (!node || !file) return;
+		if (!node || !file) return false;
 		const owner = node.level === 0 ? null : node.pos;
 		const clean = [...new Set(values.map((v) => v.replace(/\s+/g, ' ').trim()).filter(Boolean))];
-		this.#edit(
+		return this.#edit(
 			node.file,
 			(s) =>
 				setProperty(
@@ -2197,9 +2296,9 @@ class AppState {
 		return true;
 	}
 
-	setPropertyValue(path: string, owner: number | null, key: string, value: string | null) {
+	setPropertyValue(path: string, owner: number | null, key: string, value: string | null): boolean {
 		const kw = this.vault.file(path)?.index.keywords;
-		this.#edit(
+		return this.#edit(
 			path,
 			(s) => setProperty(s, owner, key, value, kw),
 			`${value === null ? 'Remove' : 'Set'} ${key} in ${this.#title(path)}`,
@@ -2218,24 +2317,25 @@ class AppState {
 	}
 
 	/** Rename a note; optionally update links that were described by its old title. */
-	renameNode(id: string, title: string, updateLinks: boolean) {
+	renameNode(id: string, title: string, updateLinks: boolean): boolean {
 		const node = this.vault.node(id);
 		const clean = title.replace(/\s+/g, ' ').trim();
-		if (!node || !clean || clean === node.title) return;
+		if (!node || !clean || clean === node.title) return false;
 		const old = node.title;
 		const kw = this.vault.file(node.file)?.index.keywords;
-		this.#edit(
+		const renamed = this.#edit(
 			node.file,
 			(s) => (node.level === 0 ? setFileTitle(s, clean) : setHeadlineTitle(s, node.pos, clean, kw)),
 			`Rename ${old} to ${clean}`,
 		);
-		if (!updateLinks) return;
+		if (!renamed || !updateLinks) return renamed;
 		for (const { path } of this.linksNamed(id, old))
 			this.#edit(
 				path,
 				(s) => renameLinkDescriptions(s, id, old, clean),
 				`Update links to ${clean}`,
 			);
+		return true;
 	}
 
 	/**
@@ -2250,10 +2350,9 @@ class AppState {
 			config: file.index.keywords,
 		});
 		if (!r) return null;
-		const target = nodePath(this.layout, roamFileName(slugify(r.title) || 'note', new Date()));
-		if (this.vault.file(target)) return null;
 		// The new note first, so the link left behind never points nowhere.
-		this.#write(target, r.text, `Extract ${r.title} into its own note`);
+		if (!this.#write(this.#newNotePath(r.title), r.text, `Extract ${r.title} into its own note`))
+			return null;
 		this.#edit(path, () => r.changes, `Extract ${r.title} from ${this.#title(path)}`);
 		return r.id;
 	}

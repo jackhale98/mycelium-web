@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import Icon from '../components/Icon.svelte';
+	import TabRefused from '../components/TabRefused.svelte';
 	import { router } from '../router.svelte';
 	import { app } from '../state.svelte';
 	import HeadingActions from './HeadingActions.svelte';
@@ -35,14 +37,14 @@
 		app.headingSheet = null;
 	}
 
-	function saveTitle() {
-		if (!target || !h || title.trim() === h.title.trim()) return;
-		app.setTitle(target.path, target.pos, title);
+	/** Save the title if it was changed; false if it couldn't be. */
+	function saveTitle(): boolean {
+		if (!target || !h || title.trim() === h.title.trim()) return true;
+		return app.setTitle(target.path, target.pos, title);
 	}
 
 	function openEditor() {
-		if (!target) return;
-		saveTitle();
+		if (!target || !saveTitle()) return;
 		const to = app.editHeading(target.path, target.pos);
 		close();
 		router.go(to);
@@ -50,22 +52,17 @@
 
 	/** Go to the heading where it is (its file, scrolled to it), reading. */
 	function goTo() {
-		if (!target) return;
-		saveTitle();
+		if (!target || !saveTitle()) return;
 		const to = app.headingHref(target.path, target.pos);
 		close();
 		app.editing = false;
 		router.go(to);
 	}
-
-	/** Tap on the backdrop (outside the sheet) closes it. */
-	function onclick(e: MouseEvent) {
-		if (e.target === dialog) close();
-	}
 </script>
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	use:fitKeyboard
 	bind:this={dialog}
 	class="sheet"
@@ -74,7 +71,6 @@
 		app.headingSheet = null;
 		returnFocus?.focus?.();
 	}}
-	{onclick}
 >
 	{#if target && h}
 		<div class="body">
@@ -121,6 +117,7 @@
 				<summary>Properties</summary>
 				<PropertiesEditor path={target.path} owner={target.pos} />
 			</details>
+			<TabRefused />
 			<footer>
 				<button type="button" class="btn" onclick={goTo}
 					><Icon name="arrowRight" size={15} />{h.todo ? 'Go to task' : 'Go to heading'}</button

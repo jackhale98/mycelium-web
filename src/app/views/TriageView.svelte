@@ -10,10 +10,13 @@
 	import SwipeRow from '../components/SwipeRow.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
 	import { href } from '../router.svelte';
-	import { app, localNow, type InboxItem } from '../state.svelte';
+	import { panes, usePane } from '../panes.svelte';
+	import { app, type InboxItem } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import { relativeDay } from '../util';
 
-	const today = localNow().date;
+	const pane = usePane();
+	const today = $derived(todayDate());
 	/** Cards put off for now (or decided but kept in the inbox), by their words. */
 	let later = $state<string[]>([]);
 	const key = (i: InboxItem) => `${i.title}\u0000${i.excerpt}`;
@@ -76,11 +79,16 @@
 	];
 
 	function onkeydown(e: KeyboardEvent) {
-		if (!current || e.metaKey || e.ctrlKey || e.altKey) return;
-		const t = e.target as HTMLElement;
+		if (!current || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+		// With split view, keys go to the pane you're working in.
+		if (pane !== panes.focused || document.querySelector('dialog[open]')) return;
+		// The editor lives in a shadow root, so look at the real target. A menu
+		// keeps its keys, and Space presses the button or link it's on.
+		const t = e.composedPath()[0];
 		if (
-			t.closest('input, textarea, select, [contenteditable], dialog') ||
-			document.querySelector('dialog[open]')
+			t instanceof HTMLElement &&
+			(t.closest('input, textarea, select, [contenteditable="true"], [popover]') ||
+				(e.key === ' ' && t.closest('a, button, summary, [role="button"]')))
 		)
 			return;
 		const action = ACTIONS.find((a) => a.key === e.key.toLowerCase());

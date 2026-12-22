@@ -1,11 +1,14 @@
 <script lang="ts">
 	// Pick where to refile a heading (org-refile): any heading in the vault
 	// (it becomes the last child) or a file (a top-level tree at its end).
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
+	import { composing } from '../actions/keys';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import { tick } from 'svelte';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let input: HTMLInputElement | undefined = $state();
@@ -71,19 +74,24 @@
 
 	function pick(t: Target) {
 		if (!sheet) return;
-		if (app.refile(sheet.path, sheet.pos, { path: t.path, pos: t.pos })) app.refileSheet = null;
-		else error = "Can't refile there.";
+		const { path, pos } = sheet;
+		if (app.refile(path, pos, { path: t.path, pos: t.pos })) {
+			app.refileSheet = null;
+			// The sheet this was opened from is about the heading that was here;
+			// its place now holds another one, or none.
+			if (app.headingSheet?.path === path) app.headingSheet = null;
+		} else if (!app.follower) error = "Can't refile there.";
 	}
 </script>
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={() => (app.refileSheet = null)}
 	bind:this={dialog}
 	class="sheet"
 	use:fitKeyboard
 	aria-labelledby="refile-title"
 	onclose={() => (app.refileSheet = null)}
-	onclick={(e) => e.target === dialog && (app.refileSheet = null)}
 >
 	{#if sheet && source}
 		<div class="body">
@@ -101,7 +109,7 @@
 				placeholder="Find a heading or file"
 				aria-label="Find a heading or file"
 				onkeydown={(e) => {
-					if (e.key === 'Enter' && targets[0]) {
+					if (e.key === 'Enter' && targets[0] && !composing(e)) {
 						e.preventDefault();
 						pick(targets[0]);
 					}
@@ -121,6 +129,7 @@
 				{/each}
 			</ul>
 			{#if error}<p class="notice warn" role="alert">{error}</p>{/if}
+			<TabRefused />
 		</div>
 	{/if}
 </dialog>

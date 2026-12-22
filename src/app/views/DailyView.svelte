@@ -1,15 +1,23 @@
 <script lang="ts">
 	import { addDays } from '$lib/org';
 	import Icon from '../components/Icon.svelte';
+	import { usePane } from '../panes.svelte';
 	import { href, router } from '../router.svelte';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import { longDate, shortDate } from '../util';
 	import NodeView from './NodeView.svelte';
 
 	let { date }: { date: string | null } = $props();
 
-	const today = localNow().date;
-	const day = $derived(date ?? today);
+	const today = $derived(todayDate());
+	const pane = usePane();
+	/** What "today" opened: it follows past midnight, but not from under the editor. */
+	let current = $state(todayDate());
+	$effect(() => {
+		if (!pane.editing) current = today;
+	});
+	const day = $derived(date ?? current);
 	const node = $derived.by(() => {
 		void app.rev;
 		return app.vault.fileNode(app.dailyPath(day));

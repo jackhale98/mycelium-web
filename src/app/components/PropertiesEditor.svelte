@@ -58,7 +58,7 @@
 			error = `${key} is already set: change it above.`;
 			return;
 		}
-		app.setPropertyValue(path, owner, key, newValue.trim());
+		if (!app.setPropertyValue(path, owner, key, newValue.trim())) return;
 		newKey = '';
 		newValue = '';
 	}

@@ -3,6 +3,7 @@
 	// choose how far ahead and for what, the task count on the app icon, and
 	// whether the sync worker should also send them while Mycelium is closed.
 	import { onMount } from 'svelte';
+	import { settle } from '../actions/settle';
 	import { reminders, remindersAhead, showReminder } from '../reminders.svelte';
 	import { app } from '../state.svelte';
 
@@ -78,7 +79,12 @@
 			type="checkbox"
 			checked={s.enabled && reminders.permission === 'granted'}
 			disabled={busy || reminders.permission === 'denied'}
-			onchange={(e) => toggle(e.currentTarget.checked)}
+			onchange={(e) =>
+				settle(
+					e.currentTarget,
+					toggle(e.currentTarget.checked),
+					() => s.enabled && reminders.permission === 'granted',
+				)}
 		/>
 		Remind me about scheduled items and deadlines
 	</label>
@@ -154,7 +160,8 @@
 					type="checkbox"
 					checked={s.push}
 					disabled={busy || pushAvailable === false}
-					onchange={(e) => togglePush(e.currentTarget.checked)}
+					onchange={(e) =>
+						settle(e.currentTarget, togglePush(e.currentTarget.checked), () => s.push)}
 				/>
 				Also when Mycelium is closed
 			</label>

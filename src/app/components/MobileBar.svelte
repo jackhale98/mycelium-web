@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { href, router } from '../router.svelte';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import Icon from './Icon.svelte';
 
 	const route = $derived(router.route);
-	const today = localNow().date;
+	const today = $derived(todayDate());
 
 	// While the on-screen keyboard is up for typing, the bar steps aside: the
 	// keyboard covers where it lives, and iOS would otherwise lift it above

@@ -12,7 +12,9 @@
 	import { timestampDates } from '$lib/org';
 	import type { AgendaItem } from '$lib/vault/vault';
 	import { agendaDays, monthGrid } from '../agenda';
+	import { lockScroll } from '../actions/scroll-lock';
 	import { app } from '../state.svelte';
+	import { onNewDay } from '../today.svelte';
 	import AgendaList from './AgendaList.svelte';
 	import Icon from './Icon.svelte';
 
@@ -30,6 +32,11 @@
 	let month = $state(today.slice(0, 7));
 	// svelte-ignore state_referenced_locally
 	let selected = $state(today);
+	onNewDay((was, now) => {
+		if (selected !== was) return;
+		month = now.slice(0, 7);
+		selected = now;
+	});
 
 	const grid = $derived(monthGrid(month));
 	const days = $derived.by(() => {
@@ -172,18 +179,7 @@
 	});
 	// While the drawer is open the page behind it stays still.
 	$effect(() => {
-		if (!phone || !expanded) return;
-		const root = document.documentElement;
-		const { overflow, overscrollBehavior } = root.style;
-		const bodyOverflow = document.body.style.overflow;
-		root.style.overflow = 'hidden';
-		root.style.overscrollBehavior = 'none';
-		document.body.style.overflow = 'hidden';
-		return () => {
-			root.style.overflow = overflow;
-			root.style.overscrollBehavior = overscrollBehavior;
-			document.body.style.overflow = bodyOverflow;
-		};
+		return phone && expanded ? lockScroll() : undefined;
 	});
 	// Pulling the open list down from its top drags the drawer closed; any
 	// other touch scrolls the list. Touch events, as only they can stop the
@@ -340,8 +336,8 @@
 		if (!d) return;
 		const ts = d.kind === 'SCHEDULED' ? d.item.scheduled : d.item.deadline;
 		if (!ts || ts.date === date) return;
-		app.setPlanningDate(d.item.file, d.item.pos, d.kind, ts.time ? `${date}T${ts.time}` : date);
-		selected = date;
+		const to = ts.time ? `${date}T${ts.time}` : date;
+		if (app.setPlanningDate(d.item.file, d.item.pos, d.kind, to)) selected = date;
 	}
 
 	/** What an item's dot and label look like on a day. */

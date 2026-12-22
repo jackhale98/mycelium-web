@@ -56,17 +56,24 @@
 	});
 
 	// Org notes come from the vault; other files (code, text) are read from storage.
-	let other = $state<string | null>(null);
+	// Read again when the vault changes, showing what there was meanwhile.
+	let other = $state<{ path: string; text: string | null } | null>(null);
 	$effect(() => {
 		const t = target;
-		other = null;
 		if (!t || t.org) return;
+		const { path } = t;
 		let cancelled = false;
-		void app.readText(t.path).then((text) => {
-			if (!cancelled) other = text;
-		});
+		app
+			.readText(path)
+			.catch(() => null)
+			.then((text) => {
+				if (!cancelled) other = { path, text };
+			});
 		return () => (cancelled = true);
 	});
+
+	/** The text file, once read (its text is null if there's no such file). */
+	const read = $derived(other && other.path === target?.path ? other : null);
 
 	const key = $derived(target ? `${target.path}::${opts?.link}` : '');
 	const looped = $derived(!!target && (ctx.transcluding ?? []).includes(key));
@@ -75,7 +82,7 @@
 		void app.rev;
 		if (!opts || !target || looped || (ctx.transcluding?.length ?? 0) >= 4) return null;
 		const file = target.org ? app.vault.file(target.path) : null;
-		const source = target.org ? file?.source : other;
+		const source = target.org ? file?.source : read?.text;
 		if (source == null) return null;
 		const host = app.vault.file(ctx.path);
 		const hostLevel = host
@@ -119,7 +126,7 @@
 		</div>
 	{:else if looped}
 		<p class="note">This transclusion includes itself.</p>
-	{:else if target && !target.org && other === null}
+	{:else if target && !target.org && !read}
 		<p class="note">Loading…</p>
 	{:else}
 		<p class="note">Nothing to transclude: the link's target isn't in this vault.</p>

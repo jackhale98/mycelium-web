@@ -10,9 +10,11 @@
 		type OrgTimestamp,
 		type PlanningKind,
 	} from '$lib/org';
+	import { dateField } from '../actions/date-field';
 	import Icon from '../components/Icon.svelte';
 	import { href, router } from '../router.svelte';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 
 	let {
 		path,
@@ -72,7 +74,7 @@
 		void app.rev;
 		return app.isHabitAt(path, offset);
 	});
-	const today = localNow().date;
+	const today = $derived(todayDate());
 
 	/** Where Archive sends the tree (org-archive-location). */
 	const archiveTo = $derived.by(() => {
@@ -100,16 +102,14 @@
 			.split(/[\s,:]+/)
 			.map((t) => normaliseTag(t))
 			.filter((t): t is string => !!t && !tags.includes(t));
-		tagInput = '';
-		if (added.length) app.setTags(path, offset, [...tags, ...added]);
+		if (!added.length || app.setTags(path, offset, [...tags, ...added])) tagInput = '';
 	}
 
 	const inputValue = (ts: OrgTimestamp | null) =>
 		ts ? (ts.time ? `${ts.date}T${ts.time}` : ts.date) : '';
 
-	function setDate(kind: PlanningKind, value: string) {
-		app.setPlanningDate(path, offset, kind, value || null);
-	}
+	const setDate = (kind: PlanningKind, value: string | null) =>
+		app.setPlanningDate(path, offset, kind, value);
 
 	/** The repeat, on SCHEDULED (or DEADLINE when that's the only date), as org reads it. */
 	const repeat = $derived(readRepeater((scheduled ?? deadline)?.repeater ?? null));
@@ -124,7 +124,7 @@
 	function extract() {
 		const nodeId = app.extractNode(path, offset);
 		if (!nodeId) {
-			archiveNote = 'Couldn’t extract it (a note with that file name may already exist).';
+			archiveNote = app.follower ? null : 'Couldn’t extract it.';
 			return;
 		}
 		app.headingSheet = null;
@@ -239,7 +239,10 @@
 				class="input date"
 				type={scheduled?.time ? 'datetime-local' : 'date'}
 				value={inputValue(scheduled)}
-				onchange={(e) => setDate('SCHEDULED', e.currentTarget.value)}
+				use:dateField={{
+					value: inputValue(scheduled),
+					commit: (value) => setDate('SCHEDULED', value),
+				}}
 			/>
 			{#if scheduled}
 				<span class="raw">{scheduled.raw}</span>
@@ -247,7 +250,7 @@
 					type="button"
 					class="x"
 					aria-label="Remove scheduled date"
-					onclick={() => setDate('SCHEDULED', '')}><Icon name="close" size={12} /></button
+					onclick={() => setDate('SCHEDULED', null)}><Icon name="close" size={12} /></button
 				>
 			{/if}
 		</div>
@@ -261,7 +264,10 @@
 				class="input date"
 				type={deadline?.time ? 'datetime-local' : 'date'}
 				value={inputValue(deadline)}
-				onchange={(e) => setDate('DEADLINE', e.currentTarget.value)}
+				use:dateField={{
+					value: inputValue(deadline),
+					commit: (value) => setDate('DEADLINE', value),
+				}}
 			/>
 			{#if deadline}
 				<span class="raw">{deadline.raw}</span>
@@ -269,7 +275,7 @@
 					type="button"
 					class="x"
 					aria-label="Remove deadline"
-					onclick={() => setDate('DEADLINE', '')}><Icon name="close" size={12} /></button
+					onclick={() => setDate('DEADLINE', null)}><Icon name="close" size={12} /></button
 				>
 			{/if}
 		</div>

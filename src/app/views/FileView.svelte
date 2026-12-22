@@ -2,10 +2,11 @@
 	// An org file without an `:ID:`: not an org-roam node, so no backlinks or
 	// aliases, but still readable and editable (an inbox, a capture target).
 	import type { OrgNode } from 'uniorg';
+	import { editorHasPopup } from '../actions/keys';
 	import Icon from '../components/Icon.svelte';
 	import OrgEditor from '../editor/OrgEditor.svelte';
 	import Blocks from '../org/OrgBlocks.svelte';
-	import { href, router } from '../router.svelte';
+	import { href } from '../router.svelte';
 	import { app } from '../state.svelte';
 	import { panes, usePane } from '../panes.svelte';
 	import { scrollToSearch } from '../org/scroll-to';
@@ -18,11 +19,16 @@
 	const pane = usePane();
 
 	let article: HTMLElement | undefined = $state();
+	// Scroll to the link's target: once, not again at every change to the file.
+	let scrolled = '';
 	$effect(() => {
 		const search = at;
+		const key = `${path} ${at ?? ''}`;
 		const el = article;
 		const f = app.vault.file(path);
-		if (!search || !el || !f || pane.editing) return;
+		if (!search) scrolled = '';
+		if (!search || !el || !f || pane.editing || key === scrolled) return;
+		scrolled = key;
 		void tick().then(() => scrollToSearch(el, f.source, search, f.index.keywords));
 	});
 
@@ -58,7 +64,7 @@
 	});
 
 	$effect(() => {
-		if (node) router.go(href.node(node.id));
+		if (node) pane.redirect(href.node(node.id));
 	});
 	$effect(() => {
 		document.title = file ? `${title} · Mycelium` : 'Not found · Mycelium';
@@ -81,6 +87,7 @@
 		if (on === pane.editing) return;
 		const el = article;
 		if (on) {
+			if (!app.mayEdit()) return;
 			openAt = el ? readingAnchor(el) : null;
 			pane.editing = true;
 			return;
@@ -115,11 +122,8 @@
 		if (f) folds.cycleGlobal(path, f.source);
 	}
 
-	function makeNote() {
-		const id = app.makeFileNode(path);
-		if (id) router.go(href.node(id));
-	}
-
+	/** The editor had something of its own open when the key went down. */
+	let popup = false;
 	function onkeydown(e: KeyboardEvent) {
 		// With split view, keys go to the pane you're working in.
 		if (pane !== panes.focused) return;
@@ -128,7 +132,9 @@
 			target instanceof HTMLElement &&
 			target.closest('input, textarea, select, [contenteditable="true"], dialog')
 		) {
-			if (e.key === 'Escape' && pane.editing && target.closest('.cm-editor')) setEditing(false);
+			// (Unless Escape closes something of the editor's own, such as its suggestions.)
+			if (e.key === 'Escape' && !popup && pane.editing && target.closest('.cm-editor'))
+				setEditing(false);
 			return;
 		}
 		if (e.key === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -154,7 +160,7 @@
 	}
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onkeydowncapture={(e) => (popup = editorHasPopup(e))} />
 
 {#if file}
 	<article class="file" aria-labelledby="file-title" bind:this={article}>
@@ -187,7 +193,8 @@
 					type="button"
 					class="btn small"
 					title="Give the file an :ID: so org-roam treats it as a note"
-					onclick={makeNote}><Icon name="plus" size={14} />Make this a note</button
+					onclick={() => app.makeFileNode(path)}
+					><Icon name="plus" size={14} />Make this a note</button
 				>
 				<button
 					type="button"

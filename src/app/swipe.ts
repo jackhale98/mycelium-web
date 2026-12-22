@@ -78,7 +78,14 @@ export function swipeFor(
 					run: () => (app.refileSheet = { path, pos }),
 				};
 			case 'archive':
-				return { label: 'Archive', icon: 'inbox', run: () => void app.archive(path, pos) };
+				return {
+					label: 'Archive',
+					icon: 'inbox',
+					run: () =>
+						void app.archive(path, pos).then((r) => {
+							if ('error' in r) app.say(`Couldn’t archive it: ${r.error}`);
+						}),
+				};
 		}
 	};
 	const actions = [

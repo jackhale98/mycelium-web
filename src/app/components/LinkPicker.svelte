@@ -2,9 +2,11 @@
 	// "Link to…": choose the note a link goes to (or make one), starting from
 	// the words being linked. The words stay as the link's text; the caller
 	// says what to do with the choice.
+	import { composing } from '../actions/keys';
 	import { matchRank } from '../editor/match';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let query = $state('');
@@ -56,8 +58,9 @@
 		if (!picker || !option) return;
 		if (option.kind === 'new') {
 			const id = app.createNode(clean);
+			if (!id) return;
 			app.linkPicker = null;
-			if (id) picker.pick(id, clean);
+			picker.pick(id, clean);
 			return;
 		}
 		app.linkPicker = null;
@@ -65,6 +68,7 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (composing(e)) return;
 		if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 			e.preventDefault();
 			const n = options.length;
@@ -131,6 +135,7 @@
 				<li class="none" role="presentation">Type a note's title.</li>
 			{/each}
 		</ul>
+		<TabRefused />
 		<div class="actions">
 			<span class="hint">↑↓ to choose · Enter to link</span>
 			<button type="button" class="btn small" onclick={() => dialog?.close()}>Cancel</button>

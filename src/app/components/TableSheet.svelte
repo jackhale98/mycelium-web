@@ -5,6 +5,8 @@
 	// scrolls sideways; for wide tables, "One row" shows a row as a short form
 	// labelled by the header. Saving writes the table back aligned exactly
 	// as org-table-align would.
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
+	import { composing } from '../actions/keys';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { tick } from 'svelte';
 	import {
@@ -21,6 +23,7 @@
 	} from '$lib/org';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let grid: HTMLDivElement | undefined = $state();
@@ -79,7 +82,8 @@
 		if (!editing) return;
 		const clean = rows.map((r) => (r.rule ? r : { cells: r.cells.map(cleanCell) }));
 		if (app.replaceTable(editing.path, editing.offset, editing.before, clean)) close();
-		else error = 'This table changed while you were editing it (a sync, or another editor).';
+		else if (!app.follower)
+			error = 'This table changed while you were editing it (a sync, or another editor).';
 	}
 
 	async function focusCell() {
@@ -178,11 +182,11 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="table-title"
 	onclose={close}
-	onclick={(e) => e.target === dialog && close()}
 >
 	{#if editing}
 		<div class="body">
@@ -296,7 +300,7 @@
 													onfocus={() => (sel = { row: r, col: c })}
 													oninput={(e) => setCell(r, c, e.currentTarget.value)}
 													onkeydown={(e) => {
-														if (e.key === 'Enter') {
+														if (e.key === 'Enter' && !composing(e)) {
 															e.preventDefault();
 															down(r, c);
 														}
@@ -354,6 +358,7 @@
 			{/if}
 
 			{#if error}<p class="notice warn" role="alert">{error}</p>{/if}
+			<TabRefused />
 			<footer>
 				<button type="button" class="btn" onclick={close}>Cancel</button>
 				<button type="button" class="btn primary" onclick={save}>Save table</button>

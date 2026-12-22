@@ -125,15 +125,10 @@
 			confirming = true;
 			return;
 		}
+		if (!app.mayEdit()) return;
 		let note = '';
 		if (updateHeadings && renames.length) {
-			let files = 0;
-			let headings = 0;
-			for (const r of renames) {
-				const done = app.renameKeyword(r.from, r.to);
-				files += done.files;
-				headings += done.headings;
-			}
+			const { files, headings } = app.renameKeywords(new Map(renames.map((r) => [r.from, r.to])));
 			note = ` Updated ${headings} ${headings === 1 ? 'heading' : 'headings'} in ${files} ${files === 1 ? 'file' : 'files'} — review them in Changes.`;
 		}
 		const kept = Object.fromEntries(

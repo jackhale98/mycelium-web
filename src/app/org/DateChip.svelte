@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { OrgTimestamp, PlanningKind } from '$lib/org';
+	import { dateField } from '../actions/date-field';
 	import Icon from '../components/Icon.svelte';
 	import { app } from '../state.svelte';
 	import { tsLabel } from '../util';
@@ -63,8 +64,10 @@
 			{value}
 			tabindex="-1"
 			aria-hidden="true"
-			onchange={(e) =>
-				e.currentTarget.value && app.setPlanningDate(path, offset, kind, e.currentTarget.value)}
+			use:dateField={{
+				value,
+				commit: (next) => app.setPlanningDate(path, offset, kind, next),
+			}}
 		/>
 		{#if kind !== 'CLOSED'}
 			<button

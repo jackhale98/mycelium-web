@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { fullTextSearch, type TextSnippet } from '$lib/vault/fulltext';
 	import Icon from '../components/Icon.svelte';
 	import { href } from '../router.svelte';
@@ -20,6 +21,16 @@
 			pane.replace(hash);
 		}, 150);
 		return () => clearTimeout(t);
+	});
+
+	// Another search opened while this one is (from the palette, or Back). The
+	// address follows what's typed, without its spaces at the ends.
+	$effect(() => {
+		void pane.route;
+		const next = q;
+		untrack(() => {
+			if (next !== query.trim()) query = debounced = next;
+		});
 	});
 
 	$effect(() => {
@@ -108,15 +119,19 @@
 					{#each files as file (file.path)}
 						<li class="file">
 							<div class="head">
-								{#if file.nodeId}<a href={href.node(file.nodeId)}>{file.title}</a>{:else}<span
-										>{file.title}</span
-									>{/if}
+								<a href={file.nodeId ? href.node(file.nodeId) : href.file(file.path)}
+									>{file.title}</a
+								>
 								<span class="path">{file.path}</span>
 							</div>
 							<ul class="snips">
 								{#each file.snippets as s (s.line)}
 									<li>
-										<a href={s.nodeId ? href.node(s.nodeId) : undefined}>
+										<a
+											href={s.nodeId
+												? href.node(s.nodeId, String(s.line))
+												: href.file(file.path, String(s.line))}
+										>
 											<span class="ln">{s.line}</span>
 											<span class="txt"
 												>{#each parts(s) as part, i (i)}{#if part.mark}<mark>{part.text}</mark

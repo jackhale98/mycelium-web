@@ -3,6 +3,7 @@
 	// 2000px, re-encoded, location data dropped; the default) and the
 	// original, add an optional caption, and save it into the vault's images
 	// folder. The note gets a link to it, which shows the picture inline.
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { app } from '../state.svelte';
 	import { canShrink, formatBytes, original, shrink, type Prepared } from '../images';
@@ -76,11 +77,11 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="image-title"
 	onclose={close}
-	onclick={(e) => e.target === dialog && close()}
 >
 	{#if sheet}
 		<div class="body">

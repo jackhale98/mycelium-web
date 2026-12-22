@@ -5,6 +5,7 @@
 	import { app } from '../state.svelte';
 	import { slugify } from '../util';
 	import Icon from './Icon.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let title = $state('');
@@ -35,11 +36,10 @@
 					.map((t) => normaliseTag(t))
 					.filter((t): t is string => !!t),
 			);
+		if (!id) return;
 		app.newNote = null;
-		if (id) {
-			app.editing = !existing;
-			router.go(href.node(id));
-		}
+		app.editing = !existing;
+		router.go(href.node(id));
 	}
 </script>
 
@@ -73,6 +73,7 @@
 				autocomplete="off"
 			/>
 		</div>
+		<TabRefused />
 		<div class="actions">
 			<button type="button" class="btn" onclick={() => (app.newNote = null)}>Cancel</button>
 			<button class="btn primary" disabled={!clean}>{existing ? 'Open' : 'Create and edit'}</button>

@@ -11,9 +11,10 @@
 	import Icon from '../components/Icon.svelte';
 	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import { relativeDay } from '../util';
 
-	const today = localNow().date;
+	const today = $derived(todayDate());
 
 	const data = $derived.by(() => {
 		void app.rev;
@@ -110,6 +111,7 @@
 	const last = $derived(index === steps.length - 1);
 
 	async function finish() {
+		if (!app.mayEdit()) return;
 		await app.finishReview();
 		finished = true;
 	}
