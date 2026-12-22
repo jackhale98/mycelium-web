@@ -34,4 +34,18 @@ describe('checkboxes', () => {
 	it('ignores lines without a box', () => {
 		expect(toggleCheckbox('- plain\n', 0).steps).toEqual([]);
 	});
+
+	it('counts the top items of every list in the entry on its headline', () => {
+		const src =
+			'* Trip [0/2]\nIntro\n\n\n- [ ] a\n  - [ ] part of a\n- [ ] b\n\n\n- [ ] c\nText\n- [ ] d\n';
+		expect(toggleCheckbox(src, at(src, '- [ ] c')).text).toContain('* Trip [1/4]\n');
+		const code = '* A [0/1]\n#+begin_example\n- [ ] no\n#+end_example\n- [ ] yes\n';
+		expect(toggleCheckbox(code, at(code, '- [ ] yes')).text).toContain('* A [1/1]\n');
+	});
+
+	it('leaves the cookie to the sub-tasks with COOKIE_DATA: todo', () => {
+		const src =
+			'* A [1/2]\n:PROPERTIES:\n:COOKIE_DATA: todo recursive\n:END:\n- [ ] x\n** DONE b\n** TODO c\n';
+		expect(toggleCheckbox(src, at(src, '- [ ]')).text).toBe(src.replace('[ ] x', '[X] x'));
+	});
 });

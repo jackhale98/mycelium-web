@@ -4,9 +4,11 @@
 /// new file text, touching only what they must.
 
 import { scanHeadline } from './headline';
+import { getFileKeyword, setFileKeyword } from './keywords';
 import { findPlanning } from './planning';
 import { findPropertyDrawer } from './properties';
 import { subtreeAt, shiftLevels } from './refile';
+import { roamTitle } from './scan';
 import { splitLines, type Change } from './text';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
 
@@ -16,11 +18,7 @@ const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ').trim();
 /** Set a file's `#+title:` (adding it after the file's property drawer when missing). */
 export function setFileTitle(source: string, title: string): Change[] {
 	const clean = oneLine(title);
-	const m = /^([ \t]*#\+title:[ \t]*)(.*?)[ \t]*$/im.exec(source);
-	if (m) {
-		const from = m.index + m[1]!.length;
-		return m[2] === clean ? [] : [{ from, to: from + m[2]!.length, insert: clean }];
-	}
+	if (getFileKeyword(source, 'TITLE') !== null) return setFileKeyword(source, 'TITLE', clean);
 	const eol = eolOf(source);
 	const drawer = findPropertyDrawer(source, null);
 	const at = drawer ? drawer.end.end : 0;
@@ -62,6 +60,7 @@ export interface Extracted {
 	changes: Change[];
 	/** The new note's text. */
 	text: string;
+	/** Its title as it reads (links in it by their words). */
 	title: string;
 	id: string;
 }
@@ -88,6 +87,8 @@ export function extractSubtree(
 	const head = scanHeadline(lines[0]!, config);
 	if (!head) return null;
 	const title = head.title.value.trim();
+	/** The title as it reads, its links by their words: a link's text can't hold another. */
+	const plain = roamTitle(title);
 	const tags = head.tags?.values ?? [];
 
 	// The heading's own lines: planning, then the property drawer.
@@ -106,7 +107,7 @@ export function extractSubtree(
 	const body = shiftLevels(text.slice(bodyStart), -tree.level).replace(/^(?:[ \t]*\r?\n)+/, '');
 	const note = out.join(eol) + eol + (body ? body.replace(/[ \t\r\n]*$/, '') + eol : '');
 
-	const link = `${'*'.repeat(tree.level)} [[id:${ownId}][${title.replace(/[[\]]/g, '')}]]${eol}`;
+	const link = `${'*'.repeat(tree.level)} [[id:${ownId}][${plain.replace(/[[\]]/g, '')}]]${eol}`;
 	// Keep the blank lines that followed the subtree.
 	const blank = /\n((?:[ \t]*\r?\n)*)$/.exec(text)?.[1] ?? '';
 	return {
@@ -118,7 +119,7 @@ export function extractSubtree(
 			},
 		],
 		text: note,
-		title,
+		title: plain,
 		id: ownId,
 	};
 }
