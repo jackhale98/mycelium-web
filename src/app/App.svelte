@@ -94,15 +94,16 @@
 
 	// Persist pending commits when the tab is hidden or closed.
 	$effect(() => {
-		const flush = () => {
-			if (document.visibilityState === 'hidden')
-				void app.flush().then(() => app.workspace?.repo.flush());
+		const flush = () => void app.flush().then(() => app.workspace?.repo.flush());
+		const shown = () => {
+			if (document.visibilityState === 'hidden') flush();
 			else void app.refreshFolder();
 		};
-		document.addEventListener('visibilitychange', flush);
+		document.addEventListener('visibilitychange', shown);
+		// (Leaving the page: it may still count as visible.)
 		addEventListener('pagehide', flush);
 		return () => {
-			document.removeEventListener('visibilitychange', flush);
+			document.removeEventListener('visibilitychange', shown);
 			removeEventListener('pagehide', flush);
 		};
 	});
@@ -171,7 +172,7 @@
 			// Quick capture (org's C-c c). By physical key: Option changes e.key on macOS.
 			e.preventDefault();
 			app.captureSheet = {};
-		} else if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'n') {
+		} else if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyN') {
 			e.preventDefault();
 			app.newNote = { title: '' };
 		} else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
@@ -365,24 +366,6 @@
 		font-weight: 550;
 		text-align: center;
 	}
-	.access {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.6rem;
-		margin: 1rem auto 0;
-		padding: 0.7rem 1rem;
-		max-width: 46rem;
-		border: 1px solid var(--border);
-		border-radius: 12px;
-		background: var(--surface);
-		box-shadow: var(--shadow-sm);
-		font-size: 0.88rem;
-	}
-	.access span {
-		flex: 1;
-		min-width: 12rem;
-	}
 	.tab-banner {
 		position: sticky;
 		top: 0;
@@ -439,14 +422,6 @@
 		color: var(--text-2);
 		font-weight: 550;
 	}
-	.spinner {
-		width: 2rem;
-		height: 2rem;
-		border: 3px solid var(--accent-soft);
-		border-top-color: var(--accent);
-		border-radius: 50%;
-		animation: spin 0.9s linear infinite;
-	}
 	.bar {
 		position: relative;
 		width: 100%;
@@ -465,11 +440,6 @@
 	.bar.indeterminate .bar-fill {
 		width: 35%;
 		animation: slide 1.2s var(--ease) infinite;
-	}
-	@keyframes spin {
-		to {
-			transform: rotate(360deg);
-		}
 	}
 	@keyframes slide {
 		from {
