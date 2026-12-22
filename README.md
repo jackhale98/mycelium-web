@@ -151,7 +151,7 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
 
 ## Development
 
-Requires Node 22.22+.
+Requires Node 22.23.4+.
 
 ```sh
 npm install
