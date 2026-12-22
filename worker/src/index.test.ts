@@ -157,6 +157,14 @@ describe('WebDAV relay', () => {
 			'box.internal',
 			'a@b.com',
 			'[::1]',
+			'0x7f.0.0.1',
+			'0177.0.0.0x1',
+			'0xa9.0xfe.0xa9.0xfe',
+			'127.1',
+			'localhost.',
+			'nas.local.',
+			'nas..local',
+			'.example.com',
 		])
 			expect(isPublicHost(bad), bad).toBe(false);
 	});
@@ -166,7 +174,12 @@ describe('WebDAV relay', () => {
 			async () =>
 				new Response('<multistatus/>', {
 					status: 207,
-					headers: { ETag: '"e1"', 'Set-Cookie': 'x=y', 'Content-Type': 'application/xml' },
+					headers: {
+						ETag: '"e1"',
+						'Set-Cookie': 'x=y',
+						'Content-Type': 'application/xml',
+						'Retry-After': '30',
+					},
 				}),
 		);
 		vi.stubGlobal('fetch', fetch);
@@ -177,6 +190,8 @@ describe('WebDAV relay', () => {
 		});
 		expect(res.status).toBe(207);
 		expect(res.headers.get('ETag')).toBe('"e1"');
+		expect(res.headers.get('Retry-After')).toBe('30');
+		expect(res.headers.get('Access-Control-Expose-Headers')).toContain('Retry-After');
 		expect(res.headers.get('Set-Cookie')).toBeNull();
 		expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN);
 		const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
