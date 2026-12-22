@@ -1,10 +1,11 @@
 /// Real git round trip in the browser: clone from a local server, edit,
 /// commit, push, pull, and check the server received byte-exact changes.
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { startGitServer, type GitServer } from '../support/git-server';
+import { garden, markDone, ready, switchTo } from '../support/webdav-vault';
 
 const vaultDir = join(process.cwd(), 'src/demo/vault');
 const files: Record<string, string> = {};
@@ -134,4 +135,165 @@ test('open an empty repository, write the first note and push it', async ({ page
 	await page.getByRole('button', { name: 'Push', exact: true }).click();
 	await expect(page.getByText(/Pushed 1 commit/)).toBeVisible({ timeout: 30_000 });
 	expect(server.git('fresh.git', 'log', '-1', '--format=%s', 'main')).toBe('Start my notes');
+});
+
+const start = '* TODO Plant tulips\n\nSome text.\nMore text.\n\n* Notes\nbody\n';
+
+/** Clone a new repository `name` holding a garden note; `push` commits to it from elsewhere. */
+async function openGarden(page: Page, name: string) {
+	server.empty(name);
+	const work = join(server.root, `${name}-work`);
+	const push = (body: string) => {
+		writeFileSync(join(work, 'garden.org'), garden(body));
+		server.git(`${name}-work`, 'add', '.');
+		server.git(`${name}-work`, 'commit', '-q', '-m', 'Elsewhere');
+		server.git(`${name}-work`, 'push', '-q', 'origin', 'HEAD:main');
+	};
+	server.git('.', 'clone', '-q', join(server.root, `${name}.git`), work);
+	push(start);
+	await page.goto('app#/vaults');
+	await ready(page);
+	await page.getByRole('radio', { name: 'Other' }).click();
+	await page.getByRole('textbox', { name: 'Repository' }).fill(`${server.url}/${name}.git`);
+	await page.getByText('Advanced').click();
+	await page.getByLabel('Sync proxy').fill('');
+	await page.getByRole('button', { name: 'Clone and open' }).click();
+	await expect(page.getByRole('heading', { level: 1, name: /^Good / })).toBeVisible({
+		timeout: 30_000,
+	});
+	return { push };
+}
+
+test('uncommitted edits survive opening another vault', async ({ page }) => {
+	await openGarden(page, 'switch');
+	await page.reload();
+	await ready(page);
+	await markDone(page);
+	await switchTo(page, /demo/i);
+	await switchTo(page, 'switch');
+	await page.goto('app#/changes');
+	await expect(page.getByRole('button', { name: /garden\.org/ }).first()).toBeVisible();
+	await page.goto('app#/node/garden-1');
+	await expect(page.getByRole('button', { name: /^DONE\. Change task state/ })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('button', { name: /^DONE\. Change task state/ })).toBeVisible();
+});
+
+test('an edit made during a pull is kept', async ({ page }) => {
+	const { push } = await openGarden(page, 'during');
+	await page.goto('app#/changes');
+	push(`${start}pulled line\n`);
+	let release!: () => void;
+	const held = new Promise<void>((r) => (release = r));
+	await page.route('**/during.git/git-upload-pack', async (route) => {
+		await held;
+		await route.continue();
+	});
+	const asked = page.waitForRequest('**/git-upload-pack');
+	await page.getByRole('button', { name: 'Pull', exact: true }).click();
+	await asked;
+	await markDone(page);
+	release();
+	await page.goto('app#/changes');
+	await expect(page.getByRole('button', { name: /garden\.org/ }).first()).toBeVisible();
+	await page.waitForTimeout(1000);
+	const commit = page.getByLabel('Commit message');
+	await commit.fill('Mine');
+	await page.getByRole('button', { name: 'Commit', exact: true }).click();
+	await expect(page.getByText('Nothing to commit')).toBeVisible();
+	await page.getByRole('button', { name: 'Pull', exact: true }).click();
+	await page.goto('app#/node/garden-1');
+	await expect(page.getByText('pulled line')).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByRole('button', { name: /^DONE\. Change task state/ })).toBeVisible();
+});
+
+test('choosing a side of a conflict keeps the other changes of both', async ({ page }) => {
+	const { push } = await openGarden(page, 'sides');
+	push(`${start.replace('TODO', 'WAIT')}a page written on the laptop\n`);
+	await page.reload();
+	await ready(page);
+	await markDone(page);
+	await page.goto('app#/changes');
+	await page.getByLabel('Commit message').fill('Mine');
+	await page.getByRole('button', { name: 'Commit', exact: true }).click();
+	await expect(page.getByText('Nothing to commit')).toBeVisible();
+	await page.getByRole('button', { name: 'Pull', exact: true }).click();
+	await page.getByRole('button', { name: 'Merge', exact: true }).click({ timeout: 15_000 });
+	await expect(page.getByText(/Merged \d+ file/)).toBeVisible();
+	await page.getByRole('button', { name: 'Push', exact: true }).click();
+	await expect(page.getByText(/Pushed \d commits?/)).toBeVisible({ timeout: 30_000 });
+	expect(server.git('sides.git', 'show', 'main:garden.org')).toBe(
+		garden(`${start.replace('TODO', 'DONE')}a page written on the laptop\n`).trimEnd(),
+	);
+});
+
+test('vaults from one sign-in renew it once; offline isn’t an expired sign-in', async ({
+	page,
+}) => {
+	await openGarden(page, 'signed-in');
+	// As left by signing in to GitHub, for this vault and one more.
+	await page.evaluate(
+		() =>
+			new Promise<void>((resolve) => {
+				const open = indexedDB.open('mycelium');
+				open.onsuccess = () => {
+					const tx = open.result.transaction('vaults', 'readwrite');
+					const store = tx.objectStore('vaults');
+					const all = store.getAll();
+					all.onsuccess = () => {
+						const v = all.result.find((x: { id: string }) => x.id !== 'demo');
+						v.provider = 'github';
+						v.credentials = {
+							username: 'x',
+							token: 'old',
+							oauth: { refreshToken: 'r1', expiresAt: 1 },
+						};
+						store.put(v);
+						store.put({ ...v, id: 'second', name: 'second' });
+					};
+					tx.oncomplete = () => (open.result.close(), resolve());
+				};
+			}),
+	);
+	const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+	let online = false;
+	const asked: string[] = [];
+	await page.route('https://sync.example.test/oauth/github/refresh', async (route) => {
+		if (route.request().method() === 'OPTIONS')
+			return route.fulfill({ status: 204, headers: cors });
+		if (!online) return route.abort('internetdisconnected');
+		asked.push((route.request().postDataJSON() as { refresh_token: string }).refresh_token);
+		await route.fulfill({
+			status: 200,
+			headers: { ...cors, 'content-type': 'application/json' },
+			body: JSON.stringify({ access_token: 'new', refresh_token: 'r2', expires_in: 28_800 }),
+		});
+	});
+	await page.reload();
+	await ready(page);
+	await page.goto('app#/changes');
+	await page.getByRole('button', { name: 'Pull', exact: true }).click();
+	await expect(page.getByText(/Couldn’t reach the sign-in service/).first()).toBeVisible();
+	online = true;
+	await page.getByRole('button', { name: 'Pull', exact: true }).click();
+	await expect(page.getByText(/up to date/i).first()).toBeVisible({ timeout: 15_000 });
+	expect(asked).toEqual(['r1']);
+	const stored = await page.evaluate(
+		() =>
+			new Promise<string[]>((resolve) => {
+				const open = indexedDB.open('mycelium');
+				open.onsuccess = () => {
+					const all = open.result.transaction('vaults').objectStore('vaults').getAll();
+					all.onsuccess = () => {
+						open.result.close();
+						resolve(
+							all.result.flatMap((v) =>
+								v.id === 'demo' ? [] : [v.credentials.oauth.refreshToken],
+							),
+						);
+					};
+				};
+			}),
+	);
+	expect(stored).toEqual(['r2', 'r2']);
 });

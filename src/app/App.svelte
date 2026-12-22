@@ -99,9 +99,18 @@
 				void app.flush().then(() => app.workspace?.repo.flush());
 			else void app.refreshFolder();
 		};
+		// Back from another window beside this one (Emacs, say), which was never hidden.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const onFocus = () => {
+			clearTimeout(timer);
+			timer = setTimeout(() => void app.refreshFolder(), 300);
+		};
+		addEventListener('focus', onFocus);
 		document.addEventListener('visibilitychange', flush);
 		addEventListener('pagehide', flush);
 		return () => {
+			clearTimeout(timer);
+			removeEventListener('focus', onFocus);
 			document.removeEventListener('visibilitychange', flush);
 			removeEventListener('pagehide', flush);
 		};
