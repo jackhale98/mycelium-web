@@ -10,7 +10,8 @@
 			>Changes can’t be made here while another tab is editing this vault. <button
 				type="button"
 				class="btn small"
-				onclick={() => app.editHere()}>Edit here</button
+				disabled={app.takingOver}
+				onclick={() => app.editHere()}>{app.takingOver ? 'One moment…' : 'Edit here'}</button
 			></span
 		>
 	</p>

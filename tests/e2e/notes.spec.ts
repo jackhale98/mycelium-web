@@ -262,6 +262,16 @@ test('month view: days with their items, pick a day, drag to reschedule', async 
 		expect(
 			await page.evaluate(() => getComputedStyle(document.documentElement).overflowY),
 		).not.toBe('hidden');
+		// The closed drawer has slid clear of the grid (a mouse drag across it selects its text).
+		await expect
+			.poll(() =>
+				grid.evaluate((el) => {
+					const r = el.getBoundingClientRect();
+					const at = document.elementFromPoint(r.x + r.width * 0.8, r.y + r.height / 2);
+					return el.contains(at);
+				}),
+			)
+			.toBe(true);
 		// Swipe the grid to the next month and back.
 		const label = page.getByRole('navigation', { name: 'Month' });
 		const before = await label.textContent();

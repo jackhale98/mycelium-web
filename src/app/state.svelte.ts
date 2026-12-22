@@ -427,11 +427,18 @@ class AppState {
 
 	/** "Edit here": take the vault over from the other tab, reading its latest first. */
 	async editHere() {
-		if (!this.follower || !this.activeId) return;
-		// Claim first, so the other tab saves what it has and stops writing; then read that.
-		await this.#tabs?.claim(this.activeId);
-		await this.#reloadFromStorage({ claim: true });
+		if (!this.follower || !this.activeId || this.takingOver) return;
+		this.takingOver = true;
+		try {
+			// Claim first, so the other tab saves what it has and stops writing; then read that.
+			await this.#tabs?.claim(this.activeId);
+			await this.#reloadFromStorage({ claim: true });
+		} finally {
+			this.takingOver = false;
+		}
 	}
+	/** "Edit here" was pressed: waiting for the other tab's last save. */
+	takingOver = $state(false);
 	/** Where the editor should put the cursor when it next opens (a heading's offset). */
 	editAt = $state<number | null>(null);
 	/** The heading open in the heading sheet, if any. */

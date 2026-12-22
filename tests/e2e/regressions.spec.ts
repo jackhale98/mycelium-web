@@ -106,6 +106,7 @@ test.describe('another tab is editing the vault', () => {
 		await expect(dialog.getByLabel('Title')).toHaveValue('Compost');
 		// "Edit here" makes it work.
 		await dialog.getByRole('button', { name: 'Edit here' }).click();
+		await expect(dialog.getByRole('alert')).toHaveCount(0);
 		await dialog.getByRole('button', { name: 'Create and edit' }).click();
 		await expect.poll(() => names(page)).toHaveLength(2);
 	});
