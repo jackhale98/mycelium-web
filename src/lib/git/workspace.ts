@@ -13,7 +13,9 @@ import { INDEX_VERSION, scanFile } from '$lib/org';
 import { db, fileKey, requestPersistence, type CachedFile, type VaultRecord } from '$lib/store/db';
 import { detectKeywords, detectLayout, inVault } from '$lib/vault/layout';
 import type { VaultFile } from '$lib/vault/vault';
-import { isTextPath } from '$lib/vault/files';
+import { exclusive } from '$lib/store/lock';
+import { decodeText, isTextPath } from '$lib/vault/files';
+import type { Resolution } from './merge';
 import {
 	GitRepo,
 	type FileConflict,
@@ -127,6 +129,17 @@ export class Workspace {
 	 */
 	passive = false;
 
+	/** Files that aren't UTF-8: shown, but never written. */
+	readonly unreadable = new Set<string>();
+
+	/**
+	 * What reads or writes the working tree runs one at a time, so a pull never
+	 * replaces a file someone is just saving.
+	 */
+	#exclusive<T>(task: () => Promise<T>): Promise<T> {
+		return exclusive(`repo-${this.record.id}`, task);
+	}
+
 	async #saveDirty() {
 		if (this.passive) return;
 		this.record.dirty = [...this.#dirty];
@@ -178,6 +191,14 @@ export class Workspace {
 					indexVersion: INDEX_VERSION,
 				});
 			}
+			// Shown with replacement characters: is that how it's written, or not UTF-8?
+			this.unreadable.delete(path);
+			if (out.at(-1)!.source.includes('\uFFFD')) {
+				const bytes = this.#dirty.has(path)
+					? await this.repo.readWorkingBytes(path)
+					: await this.repo.readBlobBytes(oid);
+				if (bytes && decodeText(bytes).unreadable) this.unreadable.add(path);
+			}
 			done += 1;
 			if (done % 200 === 0) {
 				onProgress?.({ phase: 'Indexing notes', ratio: done / paths.size });
@@ -205,18 +226,23 @@ export class Workspace {
 	}
 
 	/** Add or replace a binary file; it shows up on Changes like any edit. */
-	async writeBytes(path: string, bytes: Uint8Array): Promise<void> {
-		await this.repo.writeBytes(path, bytes);
-		this.#dirty.add(path);
-		await this.#saveDirty();
+	writeBytes(path: string, bytes: Uint8Array): Promise<void> {
+		return this.#exclusive(async () => {
+			this.#dirty.add(path);
+			await this.#saveDirty();
+			await this.repo.writeBytes(path, bytes);
+		});
 	}
 
 	/** Autosave: write to the working tree and remember the paths as uncommitted. */
-	async save(changes: { path: string; source: string | null; file?: VaultFile }[]): Promise<void> {
-		await this.repo.write(changes.map((c) => ({ path: c.path, content: c.source })));
-		for (const c of changes) this.#dirty.add(c.path);
-		await this.#saveDirty();
-		await this.cache(changes);
+	save(changes: { path: string; source: string | null; file?: VaultFile }[]): Promise<void> {
+		return this.#exclusive(async () => {
+			// The list first: a tab closed in between then still finds the edit.
+			for (const c of changes) this.#dirty.add(c.path);
+			await this.#saveDirty();
+			await this.repo.write(changes.map((c) => ({ path: c.path, content: c.source })));
+			await this.cache(changes);
+		});
 	}
 
 	async cache(changes: { path: string; source: string | null; file?: VaultFile }[]) {
@@ -243,14 +269,14 @@ export class Workspace {
 
 	/** Uncommitted changes, compared with HEAD. Paths edited back to their committed text drop out. */
 	async status(): Promise<FileStatus[]> {
-		if (this.#dirty.size === 0) return [];
+		return this.#dirty.size ? this.#exclusive(() => this.#status()) : [];
+	}
+
+	async #status(): Promise<FileStatus[]> {
 		const head = await this.repo.files((p) => this.#dirty.has(p));
 		const out: FileStatus[] = [];
 		for (const path of [...this.#dirty].sort()) {
-			// Attachments are compared as bytes, text as text.
-			const working = isTextPath(path)
-				? await this.repo.readWorking(path)
-				: await this.repo.readWorkingBytes(path);
+			const working = await this.repo.readWorkingBytes(path);
 			const committed = head.get(path);
 			if (working === null) {
 				if (committed) out.push({ path, status: 'deleted' });
@@ -286,19 +312,23 @@ export class Workspace {
 	}
 
 	/** Commit these paths with the person's message. */
-	async commit(paths: readonly string[], message: string): Promise<string> {
-		const oid = await this.repo.commitPaths(paths, message);
-		for (const p of paths) this.#dirty.delete(p);
-		await this.#saveDirty();
-		return oid;
+	commit(paths: readonly string[], message: string): Promise<string> {
+		return this.#exclusive(async () => {
+			const oid = await this.repo.commitPaths(paths, message);
+			for (const p of paths) this.#dirty.delete(p);
+			await this.#saveDirty();
+			return oid;
+		});
 	}
 
 	/** Throw away uncommitted edits to a file. Returns its committed text (or `null` if it was new). */
-	async discard(path: string): Promise<string | null> {
-		await this.repo.discard(path);
-		this.#dirty.delete(path);
-		await this.#saveDirty();
-		return this.repo.readWorking(path);
+	discard(path: string): Promise<string | null> {
+		return this.#exclusive(async () => {
+			await this.repo.discard(path);
+			this.#dirty.delete(path);
+			await this.#saveDirty();
+			return this.repo.readWorking(path);
+		});
 	}
 
 	aheadBehind() {
@@ -313,12 +343,16 @@ export class Workspace {
 
 	/** Pull, refusing to touch files with uncommitted edits. Changed files come back for the vault. */
 	async pull(
-		resolutions?: Map<string, string>,
+		resolutions?: Map<string, Resolution>,
 		onProgress?: (p: LoadProgress) => void,
 	): Promise<WorkspacePull> {
-		const result = await this.repo.pull(this.#dirty, resolutions, (p) =>
-			onProgress?.({ phase: p.phase, ratio: p.total ? p.loaded / p.total : null }),
-		);
+		// Edits can still be saved while the network is slow; not while files are replaced.
+		if (this.repo.hasRemote()) await this.fetch(onProgress);
+		return this.#exclusive(() => this.#integrate(resolutions));
+	}
+
+	async #integrate(resolutions?: Map<string, Resolution>): Promise<WorkspacePull> {
+		const result = await this.repo.integrate(this.#dirty, resolutions);
 		await this.#touchSync(result.status);
 		if (result.status !== 'pulled' && result.status !== 'merged') return result;
 		const head = await this.repo.files((p) => inVault(this.record.layout, p));
@@ -364,14 +398,16 @@ export class Workspace {
 
 	/** Switch branches (requires no uncommitted changes). The caller reloads the vault. */
 	async switchBranch(name: string): Promise<void> {
-		if (this.#dirty.size)
-			throw new Error('Commit or discard your changes before switching branches.');
-		await this.repo.switchBranch(name);
+		await this.#exclusive(async () => {
+			if (this.#dirty.size)
+				throw new Error('Commit or discard your changes before switching branches.');
+			await this.repo.switchBranch(name);
+		});
 		await this.updateRecord({ branch: name });
 	}
 
 	async createBranch(name: string): Promise<void> {
-		await this.repo.createBranch(name);
+		await this.#exclusive(() => this.repo.createBranch(name));
 		await this.updateRecord({ branch: name });
 	}
 
@@ -384,7 +420,8 @@ export class Workspace {
 			corsProxy: this.record.corsProxy,
 			author: this.record.author,
 		};
-		await db().vaults.put(this.record);
+		// Only if it's still there: a vault removed meanwhile stays removed.
+		await db().vaults.update(this.record.id, patch);
 	}
 
 	/** Drop cached parses, e.g. after the keyword configuration changed. */
@@ -393,7 +430,11 @@ export class Workspace {
 	}
 
 	/** Delete the local clone, cache and settings. The remote is untouched. */
-	async destroy(): Promise<void> {
+	destroy(): Promise<void> {
+		return this.#exclusive(() => this.#destroy());
+	}
+
+	async #destroy(): Promise<void> {
 		await db().files.where('vaultId').equals(this.record.id).delete();
 		await db().vaults.delete(this.record.id);
 		fsFor(this.record.id, true);

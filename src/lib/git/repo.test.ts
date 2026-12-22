@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import http from 'isomorphic-git/http/node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startGitServer, type GitServer } from '../../../tests/support/git-server';
-import { GitRepo, type RepoConfig } from './repo';
+import { decodeText, encodeText } from '$lib/vault/files';
+import { takeSide, type Resolution } from './merge';
+import { GitRepo, type FileConflict, type PullResult, type RepoConfig } from './repo';
 
 let root: string;
 let server: GitServer;
@@ -24,6 +26,18 @@ function config(): RepoConfig {
 
 const open = (name: string) =>
 	new GitRepo({ promises: fs.promises }, http, join(root, name), config(), () => null);
+
+/** What the conflict resolver sends back when one side is chosen for every file. */
+const choose = (result: { status: string }, side: 'ours' | 'theirs'): Map<string, Resolution> => {
+	expect(result.status).toBe('conflict');
+	const { conflicts } = result as PullResult & { conflicts: FileConflict[] };
+	return new Map(
+		conflicts.map(({ path, hunks, ours, theirs, binary }) => [
+			path,
+			{ ...(binary ? { pick: side } : { text: takeSide(hunks, side) }), ours, theirs },
+		]),
+	);
+};
 
 beforeAll(async () => {
 	root = fs.mkdtempSync(join(tmpdir(), 'mycelium-git-'));
@@ -204,7 +218,7 @@ describe('GitRepo', () => {
 		});
 		// Nothing is written while conflicts are open.
 		expect(await a.readFile('a.org')).toContain('A (ours)');
-		const resolved = new Map([['a.org', result.conflicts[0]!.theirs]]);
+		const resolved = choose(result, 'theirs');
 		expect((await a.sync(resolved)).status).toBe('merged');
 		expect(await a.readFile('a.org')).toContain('A (theirs)');
 		await b.sync();
@@ -264,5 +278,159 @@ describe('GitRepo', () => {
 		const history = await a.log(10, 'new.org');
 		expect(history.at(-1)!.message).toBe('Add new');
 		expect(await a.branches()).toEqual(['experiment', 'main']);
+	});
+
+	describe('merging', () => {
+		/** Two clones of a repository of `files`. */
+		async function pair(name: string, files: Record<string, string | Uint8Array>) {
+			server.empty(name);
+			const make = (n: string) =>
+				new GitRepo(
+					{ promises: fs.promises },
+					http,
+					join(root, `${name}-${n}`),
+					{ ...config(), url: `${base}/${name}.git` },
+					() => null,
+				);
+			const a = make('a');
+			await a.clone();
+			await put(a, files);
+			await a.push();
+			const b = make('b');
+			await b.clone();
+			return { a, b, again: () => make('c') };
+		}
+		async function put(repo: GitRepo, files: Record<string, string | Uint8Array | null>) {
+			for (const [path, content] of Object.entries(files))
+				if (content === null) await repo.write([{ path, content }]);
+				else
+					await repo.writeBytes(path, typeof content === 'string' ? encodeText(content) : content);
+			await repo.commitPaths(Object.keys(files), 'Edit');
+		}
+		const body = 'body\nbody\nbody\n';
+
+		it('keeps every other change of both sides when one side of a conflict is chosen', async () => {
+			// Two files of one name in two folders, each with its own choice.
+			const { a, b } = await pair('sides', {
+				'work/todo.org': `* Title\n${body}* End\n`,
+				'home/todo.org': `* Title\n${body}* End\n`,
+			});
+			await put(b, {
+				'work/todo.org': `* Theirs work\n${body}* End\n** From b\n`,
+				'home/todo.org': `* Theirs home\n${body}* End\n`,
+			});
+			await b.push();
+			await put(a, {
+				'work/todo.org': `#+title: From a\n* Ours work\n${body}* End\n`,
+				'home/todo.org': `* Ours home\n${body}* End\n`,
+			});
+			const result = await a.pull();
+			const choices = choose(result, 'ours');
+			choices.set('home/todo.org', choose(result, 'theirs').get('home/todo.org')!);
+			expect((await a.pull(new Set(), choices)).status).toBe('merged');
+			expect(await a.readWorking('work/todo.org')).toBe(
+				`#+title: From a\n* Ours work\n${body}* End\n** From b\n`,
+			);
+			expect(await a.readWorking('home/todo.org')).toBe(`* Theirs home\n${body}* End\n`);
+			// It's an ordinary merge commit: the other side can take it as it is.
+			expect((await a.log(1))[0]!.parents).toHaveLength(2);
+			await a.push();
+			expect((await b.pull()).status).toBe('pulled');
+			expect(await b.readWorking('work/todo.org')).toBe(await a.readWorking('work/todo.org'));
+		});
+
+		it('merges commits pushed after the choice was made, or asks again', async () => {
+			const { a, b } = await pair('late', { 'a.org': `* Title\n${body}* End\n` });
+			await put(b, { 'a.org': `* Theirs\n${body}* End\n` });
+			await b.push();
+			await put(a, { 'a.org': `* Ours\n${body}* End\n` });
+			const choice = choose(await a.pull(), 'ours');
+			await put(b, { 'a.org': `* Theirs, newer\n${body}* End\n` });
+			await b.push();
+			const again = await a.pull(new Set(), choice);
+			expect(again).toMatchObject({
+				status: 'conflict',
+				conflicts: [{ hunks: [{ conflict: { theirs: '* Theirs, newer\n' } }, {}] }],
+			});
+			const next = choose(again, 'ours');
+			await put(b, { 'a.org': `* Theirs, newer\n${body}* End\n** Later\n` });
+			await b.push();
+			expect((await a.pull(new Set(), next)).status).toBe('merged');
+			expect(await a.readWorking('a.org')).toBe(`* Ours\n${body}* End\n** Later\n`);
+		});
+
+		it('never mixes two versions of a picture: one is kept whole', async () => {
+			const png = (x: number, y: number) =>
+				Uint8Array.from([0x89, 0x50, 0xff, x, 10, 1, 2, 0xfe, 10, 3, 4, 10, 0xc3, y, 10]);
+			const { a, b } = await pair('picture', { 'img/i.png': png(1, 1), 'a.org': '* A\n' });
+			await put(b, { 'img/i.png': png(2, 1) });
+			await b.push();
+			await put(a, { 'img/i.png': png(1, 2) });
+			const result = await a.pull();
+			expect(result).toMatchObject({ conflicts: [{ path: 'img/i.png', binary: true }] });
+			expect((await a.pull(new Set(), choose(result, 'theirs'))).status).toBe('merged');
+			expect(Uint8Array.from((await a.readWorkingBytes('img/i.png'))!)).toEqual(png(2, 1));
+		});
+
+		it('adds, deletes and moves files on both sides', async () => {
+			const { a, b } = await pair('moves', {
+				'keep.org': 'k\n',
+				'old/x.org': 'x\n',
+				'old/y.org': 'y\n',
+				'gone/z.org': 'z\n',
+			});
+			await put(b, { 'old/x.org': null, 'new/x.org': 'x\n', 'keep.org': 'k2\n' });
+			await b.push();
+			await put(a, { 'gone/z.org': null, 'old/y.org': 'y2\n', 'deep/er/n.org': 'n\n' });
+			expect((await a.pull()).status).toBe('merged');
+			const files = await a.files(() => true);
+			expect([...files.keys()].sort()).toEqual([
+				'deep/er/n.org',
+				'keep.org',
+				'new/x.org',
+				'old/y.org',
+			]);
+			for (const path of files.keys())
+				expect(await a.readWorking(path)).toBe(await a.readBlob(files.get(path)!));
+			expect(await a.readWorking('old/x.org')).toBeNull();
+			// Real git agrees it's sound.
+			await a.push();
+			server.git('moves.git', 'fsck', '--strict');
+			await put(b, { 'keep.org': null });
+			await put(a, { 'keep.org': 'k3\n' });
+			await a.push();
+			expect(await b.pull()).toEqual({ status: 'unsupported-conflict', paths: ['keep.org'] });
+		});
+	});
+
+	describe('encodings', () => {
+		const latin1 = Uint8Array.from([0x2a, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x0a]);
+
+		it('shows a file that isn’t UTF-8, and refuses to rewrite it', async () => {
+			const repo = open('latin');
+			await repo.clone();
+			await repo.writeBytes('l.org', latin1);
+			await repo.commitPaths(['l.org'], 'Latin-1');
+			const text = (await repo.readWorking('l.org'))!;
+			expect(text).toBe('* caf\uFFFD\n');
+			await expect(repo.write([{ path: 'l.org', content: `${text}more\n` }])).rejects.toThrow(
+				'isn’t UTF-8',
+			);
+			await repo.writeBytes('l.org', encodeText('x'));
+			await repo.discard('l.org');
+			expect(Uint8Array.from((await repo.readWorkingBytes('l.org'))!)).toEqual(latin1);
+		});
+
+		it('keeps a byte order mark, out of sight', async () => {
+			const repo = open('bom');
+			await repo.clone();
+			await repo.writeBytes('b.org', encodeText(':PROPERTIES:\n', true));
+			expect(await repo.readWorking('b.org')).toBe(':PROPERTIES:\n');
+			await repo.write([{ path: 'b.org', content: '* Edited\n' }]);
+			expect(decodeText((await repo.readWorkingBytes('b.org'))!)).toEqual({
+				text: '* Edited\n',
+				bom: true,
+			});
+		});
 	});
 });
