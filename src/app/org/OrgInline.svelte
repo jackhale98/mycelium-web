@@ -4,6 +4,7 @@
 	import { href } from '../router.svelte';
 	import Self from './OrgInline.svelte';
 	import { SAFE_SCHEMES, type RenderContext } from './context';
+	import { followFootnote } from './footnotes';
 	import { math, texOf } from './math';
 	import OrgImage from './OrgImage.svelte';
 	import { isImageFile, radioTargets, resolvePath, splitSearch, splitTargets } from '$lib/org';
@@ -240,8 +241,18 @@
 	{:else if node.type === 'statistics-cookie'}<span class="cookie" title="Progress"
 			>{node.value.replace(/^\[|\]$/g, '')}</span
 		>
+	{:else if node.type === 'footnote-reference' && node.children.length}<small
+			class="fn-inline"
+			id={node.label ? `fn-${node.label}` : undefined}
+			>[<Self nodes={node.children as OrgNode[]} {ctx} />]</small
+		>
 	{:else if node.type === 'footnote-reference'}<sup class="fn"
-			><a href={`#fn-${node.label}`} id={`fnref-${node.label}`}>{node.label}</a></sup
+			><a
+				href={`#fn-${node.label}`}
+				id={`fnref-${node.label}`}
+				aria-label={`Footnote ${node.label}`}
+				onclick={(e) => followFootnote(e, `fn-${node.label}`, ctx.path)}>{node.label}</a
+			></sup
 		>
 	{:else if node.type === 'latex-fragment'}{@const tex = texOf(node.value)}{#if tex}<span
 				class="math"

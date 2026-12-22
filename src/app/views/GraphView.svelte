@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { drag } from 'd3-drag';
 	import type { Simulation, SimulationLinkDatum, SimulationNodeDatum } from 'd3-force';
 	import { pointer, select } from 'd3-selection';
@@ -34,7 +35,7 @@
 		typeof matchMedia !== 'undefined' && matchMedia('(max-width: 720px)').matches,
 	);
 	/** Phones have no hover: the first tap selects a node, the second (or Open) opens it. */
-	let selected = $state<SimNode | null>(null);
+	let selected = $state.raw<SimNode | null>(null);
 	let controlsEl: HTMLDivElement | undefined = $state();
 	$effect(() => {
 		const mq = matchMedia('(max-width: 720px)');
@@ -56,7 +57,7 @@
 
 	let host: HTMLDivElement | undefined = $state();
 	let canvas: HTMLCanvasElement | undefined = $state();
-	let hovered = $state<SimNode | null>(null);
+	let hovered = $state.raw<SimNode | null>(null);
 
 	const graph = $derived.by(() => {
 		void app.rev;
@@ -251,6 +252,11 @@
 			};
 		});
 		const byId = new Map(nodes.map((n) => [n.id, n]));
+		// The picked ones are new objects too (or gone).
+		untrack(() => {
+			selected = (selected && byId.get(selected.id)) ?? null;
+			hovered = (hovered && byId.get(hovered.id)) ?? null;
+		});
 		links = g.links.map((l) => ({
 			source: byId.get(l.source)!,
 			target: byId.get(l.target)!,

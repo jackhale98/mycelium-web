@@ -7,6 +7,7 @@
 	import Section from './OrgSection.svelte';
 	import { highlighted } from './code';
 	import { imageAttrs } from './context';
+	import { followFootnote } from './footnotes';
 	import { math } from './math';
 	import OrgTable from './OrgTable.svelte';
 	import Transclusion from './Transclusion.svelte';
@@ -79,7 +80,10 @@
 								indeterminate={item.checkbox === 'trans'}
 								disabled={!ctx.interactive}
 								aria-label="Toggle item"
-								onchange={() => app.toggleCheckbox(ctx.path, startOf(item))}
+								onchange={(e) => {
+									if (!app.toggleCheckbox(ctx.path, startOf(item)))
+										e.currentTarget.checked = item.checkbox === 'on';
+								}}
 							/>
 						{/if}
 						<div class="li-body"><Self nodes={item.children as OrgNode[]} {ctx} /></div>
@@ -133,7 +137,12 @@
 		<hr />
 	{:else if node.type === 'footnote-definition'}
 		<div class="footnote" id={`fn-${node.label}`}>
-			<a class="fn-label" href={`#fnref-${node.label}`}>{node.label}</a>
+			<a
+				class="fn-label"
+				href={`#fnref-${node.label}`}
+				aria-label={`Back to footnote ${node.label} in the text`}
+				onclick={(e) => followFootnote(e, `fnref-${node.label}`, ctx.path)}>{node.label}</a
+			>
 			<div><Self nodes={node.children} {ctx} /></div>
 		</div>
 	{:else if 'children' in node && Array.isArray(node.children)}

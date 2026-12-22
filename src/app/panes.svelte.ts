@@ -52,6 +52,12 @@ export class Pane {
 		else this.tab.hash = hash;
 	}
 
+	/** Show `hash` in place of the current page, which Back then skips. */
+	redirect(hash: string) {
+		if (this.primary) location.replace(hash);
+		else this.tab.hash = hash;
+	}
+
 	/** Update the current page's address in place (a page's filters, say), without navigating. */
 	replace(hash: string) {
 		if (this.primary && location.hash !== hash) history.replaceState(null, '', hash);

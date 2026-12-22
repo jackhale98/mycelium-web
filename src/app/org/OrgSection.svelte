@@ -13,7 +13,7 @@
 	import Inline from './OrgInline.svelte';
 	import TodoChip from './TodoChip.svelte';
 	import type { RenderContext } from './context';
-	import { folds } from '../folds.svelte';
+	import { folds, type Visibility } from '../folds.svelte';
 
 	let { section, ctx }: { section: Section; ctx: RenderContext } = $props();
 
@@ -56,10 +56,19 @@
 	const hidden = $derived(done && ctx.interactive && app.hideDone && !openInside);
 
 	// Folding, as org's TAB cycles it (folded, children, subtree).
-	const vis = $derived(folds.at(ctx.path, headline ? startOf(headline) : 0));
+	// A read-only excerpt (a transclusion, a backlink's context) has its own:
+	// its places aren't the file's, and folding it shouldn't fold the note.
+	let own = $state<Visibility>('all');
+	const vis = $derived(
+		ctx.interactive ? folds.at(ctx.path, headline ? startOf(headline) : 0) : own,
+	);
 	const showText = $derived(vis === 'all' || vis === 'children');
 	const open = $derived(vis !== 'folded');
 	function cycle() {
+		if (!ctx.interactive) {
+			own = own === 'all' ? 'folded' : 'all';
+			return;
+		}
 		const source = app.vault.file(ctx.path)?.source;
 		if (source && headline) folds.cycle(ctx.path, source, startOf(headline));
 	}

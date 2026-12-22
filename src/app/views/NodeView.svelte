@@ -5,6 +5,7 @@
 	import Mentions from '../components/Mentions.svelte';
 	import OrgEditor from '../editor/OrgEditor.svelte';
 	import DateChip from '../org/DateChip.svelte';
+	import { editorHasPopup } from '../actions/keys';
 	import Icon from '../components/Icon.svelte';
 	import Blocks from '../org/OrgBlocks.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
@@ -34,12 +35,17 @@
 	const pane = usePane();
 
 	let article: HTMLElement | undefined = $state();
-	// Scroll to the link's target once the page has rendered.
+	// Scroll to the link's target once the page has rendered: once, not again
+	// at every change to the note.
+	let scrolled = '';
 	$effect(() => {
 		const search = at;
+		const key = `${id} ${at ?? ''}`;
 		const el = article;
 		const file = node ? app.vault.file(node.file) : undefined;
-		if (!search || !el || !file || pane.editing) return;
+		if (!search) scrolled = '';
+		if (!search || !el || !file || pane.editing || key === scrolled) return;
+		scrolled = key;
 		void tick().then(() => scrollToSearch(el, file.source, search, file.index.keywords));
 	});
 
@@ -171,6 +177,7 @@
 		if (on === pane.editing) return;
 		const el = article;
 		if (on) {
+			if (!app.mayEdit()) return;
 			openAt = el ? readingAnchor(el) : null;
 			pane.editing = true;
 			return;
@@ -228,6 +235,8 @@
 		return () => document.removeEventListener('scroll', onScroll, { capture: true });
 	});
 
+	/** The editor had something of its own open when the key went down. */
+	let popup = false;
 	function onkeydown(e: KeyboardEvent) {
 		// With split view, keys go to the pane you're working in.
 		if (pane !== panes.focused) return;
@@ -237,7 +246,9 @@
 			target instanceof HTMLElement &&
 			target.closest('input, textarea, select, [contenteditable="true"], dialog')
 		) {
-			if (e.key === 'Escape' && pane.editing && target.closest('.cm-editor')) setEditing(false);
+			// (Unless Escape closes something of the editor's own, such as its suggestions.)
+			if (e.key === 'Escape' && !popup && pane.editing && target.closest('.cm-editor'))
+				setEditing(false);
 			return;
 		}
 		if (e.key === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -322,7 +333,7 @@
 	>
 {/snippet}
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onkeydowncapture={(e) => (popup = editorHasPopup(e))} />
 
 {#if node}
 	<div class="node-layout" class:with-panel={app.panelOpen}>
