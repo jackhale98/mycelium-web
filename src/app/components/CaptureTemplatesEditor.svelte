@@ -97,7 +97,7 @@
 	}
 
 	async function save() {
-		if (problems.length) return;
+		if (problems.length || !app.mayEdit()) return;
 		const trimmed = list.map((t) => ({
 			...t,
 			name: t.name.trim(),
@@ -116,6 +116,7 @@
 		setTimeout(() => (message = null), 2500);
 	}
 	async function reset() {
+		if (!app.mayEdit()) return;
 		if (!confirm('Replace your capture templates with Mycelium’s defaults?')) return;
 		await app.saveCaptureTemplates(null);
 		list = clone(DEFAULT_CAPTURE_TEMPLATES);

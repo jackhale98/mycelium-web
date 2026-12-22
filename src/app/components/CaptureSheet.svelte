@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import {
@@ -12,12 +13,16 @@
 	import { tick } from 'svelte';
 	import { router } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import Icon from './Icon.svelte';
 	import QuickAddChips from './QuickAddChips.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let textArea: HTMLTextAreaElement | undefined = $state();
 	let returnFocus: HTMLElement | null = null;
+	/** What opened the sheet is told once it's captured. */
+	let saved: (() => void) | undefined;
 
 	let templateId = $state('');
 	let text = $state('');
@@ -88,6 +93,7 @@
 		if (open && !dialog.open) {
 			returnFocus = document.activeElement as HTMLElement | null;
 			text = open.text ?? '';
+			saved = open.saved;
 			title = '';
 			keep = [];
 			choose(open.templateId ?? templates[0]?.id ?? '');
@@ -111,6 +117,7 @@
 		});
 		if (!result) return;
 		app.captureNotice = { label: result.label, id: result.id, path: result.path };
+		saved?.();
 		close();
 	}
 
@@ -129,6 +136,7 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	use:fitKeyboard
 	bind:this={dialog}
 	class="sheet"
@@ -137,7 +145,6 @@
 		app.captureSheet = null;
 		returnFocus?.focus?.();
 	}}
-	onclick={(e) => e.target === dialog && close()}
 	{onkeydown}
 >
 	{#if app.captureSheet && template}
@@ -216,7 +223,7 @@
 			{#if quick}
 				<QuickAddChips
 					q={quick}
-					today={localNow().date}
+					today={todayDate()}
 					onkeep={(words) => (keep = [...keep, words])}
 				/>
 			{/if}
@@ -226,6 +233,7 @@
 				<pre>{preview}</pre>
 			</details>
 
+			<TabRefused />
 			<footer>
 				<span class="hint" aria-hidden="true"><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>↵</kbd></span>
 				<button type="button" class="btn" onclick={close}>Cancel</button>

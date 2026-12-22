@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { CommitSummary } from '$lib/git/repo';
 	import { diffLines, hunkBlocks, type DiffHunk } from '$lib/git/diff';
+	import { settle } from '../actions/settle';
 	import Icon from '../components/Icon.svelte';
 	import { beginCloudSignIn } from '$lib/auth/oauth';
 	import { serviceLabel } from '$lib/sync/services';
@@ -290,7 +291,12 @@
 					<select
 						value={branches.current}
 						disabled={busy}
-						onchange={(e) => app.switchBranch(e.currentTarget.value)}
+						onchange={(e) =>
+							settle(
+								e.currentTarget,
+								app.switchBranch(e.currentTarget.value),
+								() => branches.current ?? '',
+							)}
 					>
 						{#each branches.local as b (b)}<option value={b}>{b}</option>{/each}
 						{#if branches.remote.length}
@@ -479,7 +485,12 @@
 				<input
 					type="checkbox"
 					checked={!!app.activeVault?.autoCommit}
-					onchange={(e) => app.updateVault({ autoCommit: e.currentTarget.checked })}
+					onchange={(e) =>
+						settle(
+							e.currentTarget,
+							app.updateVault({ autoCommit: e.currentTarget.checked }),
+							() => !!app.activeVault?.autoCommit,
+						)}
 				/>
 				Commit every edit automatically (one commit per change, with a generated message)
 			</label>

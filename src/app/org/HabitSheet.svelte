@@ -3,9 +3,12 @@
 	// rhythm in words, and a button to mark today done (org's repeater moves
 	// it on and logs the completion, which is where the graph reads it from).
 	import { habitGraph, habitRhythm, habitStats, parseHabit, type Habit } from '$lib/org';
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import Icon from '../components/Icon.svelte';
-	import { app, localNow } from '../state.svelte';
+	import TabRefused from '../components/TabRefused.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import { relativeDay } from '../util';
 	import HabitGraph from './HabitGraph.svelte';
 
@@ -13,10 +16,7 @@
 	let returnFocus: HTMLElement | null = null;
 
 	const target = $derived(app.habitSheet);
-	const today = $derived.by(() => {
-		void app.rev;
-		return localNow().date;
-	});
+	const today = $derived(todayDate());
 	const h = $derived(target ? app.heading(target.path, target.pos) : null);
 	const habit = $derived.by((): Habit | null => {
 		void app.rev;
@@ -70,6 +70,7 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="habit-title"
@@ -77,7 +78,6 @@
 		app.habitSheet = null;
 		returnFocus?.focus?.();
 	}}
-	onclick={(e) => e.target === dialog && close()}
 >
 	{#if target && h && habit && stats}
 		<div class="body">
@@ -119,6 +119,7 @@
 				</ul>
 			</section>
 
+			<TabRefused />
 			<footer>
 				<button type="button" class="btn" onclick={edit}
 					><Icon name="settings" size={15} />Edit heading</button

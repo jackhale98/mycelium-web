@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
+	import { composing } from '../actions/keys';
 	import { href, router } from '../router.svelte';
 	import { panes } from '../panes.svelte';
 	import { app, localNow } from '../state.svelte';
@@ -219,6 +221,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		if (composing(e)) return;
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			active = (active + 1) % Math.max(items.length, 1);
@@ -240,13 +243,11 @@
 </script>
 
 <dialog
+	use:closeOnBackdrop={() => (app.paletteOpen = false)}
 	bind:this={dialog}
 	class="palette"
 	aria-label="Search notes and commands"
 	onclose={() => (app.paletteOpen = false)}
-	onclick={(e) => {
-		if (e.target === dialog) app.paletteOpen = false;
-	}}
 >
 	<div class="box">
 		<div class="field">

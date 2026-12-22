@@ -3,6 +3,7 @@
 	// type, mistakes are explained in plain words (and marked where they
 	// are), and a palette inserts fractions, sums, matrices, Greek and
 	// symbols with their first blank selected, ready to type over.
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { tick } from 'svelte';
 	import { app } from '../state.svelte';
@@ -66,11 +67,11 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={() => (app.mathSheet = null)}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="math-title"
 	onclose={() => (app.mathSheet = null)}
-	onclick={(e) => e.target === dialog && (app.mathSheet = null)}
 >
 	{#if sheet}
 		<div class="body">

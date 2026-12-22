@@ -28,7 +28,7 @@
 	async function commit(e: SubmitEvent) {
 		e.preventDefault();
 		const n = name.trim();
-		if (!n || !naming) return;
+		if (!n || !naming || !app.mayEdit()) return;
 		const next =
 			naming === 'new'
 				? [...views, { id: crypto.randomUUID(), name: n, query }]
@@ -38,6 +38,7 @@
 	}
 
 	async function remove(view: SavedAgendaView) {
+		if (!app.mayEdit()) return;
 		if (!confirm(`Delete the saved view “${view.name}”?`)) return;
 		await app.saveAgendaViews(views.filter((v) => v.id !== view.id));
 	}

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { orgDurationUnitsLisp } from '$lib/org';
+	import { settle } from '../actions/settle';
 	import { SWIPE_LABELS } from '../swipe';
 	const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 	import RemindersSettings from '../components/RemindersSettings.svelte';
@@ -60,6 +61,7 @@
 
 	async function saveConnection(e: SubmitEvent) {
 		e.preventDefault();
+		if (!app.mayEdit()) return;
 		await app.updateVault({
 			corsProxy: proxy.trim() || null,
 			author: { name: authorName.trim() || 'Mycelium', email: authorEmail.trim() },
@@ -73,6 +75,7 @@
 
 	async function saveLayout(e: SubmitEvent) {
 		e.preventDefault();
+		if (!app.mayEdit()) return;
 		await app.updateVault({
 			layout: {
 				roamDir: roamDir.trim().replace(/^\/+|\/+$/g, ''),
@@ -252,7 +255,12 @@
 					placeholder="inbox.org"
 					autocapitalize="off"
 					spellcheck="false"
-					onchange={(e) => app.updateVault({ inbox: e.currentTarget.value.trim() })}
+					onchange={(e) =>
+						settle(
+							e.currentTarget,
+							app.updateVault({ inbox: e.currentTarget.value.trim() }),
+							() => app.activeVault?.inbox ?? 'inbox.org',
+						)}
 				/>
 				<datalist id="s-inbox-files"
 					>{#each [...app.vault.files.keys()].sort() as p (p)}<option value={p}
@@ -272,11 +280,15 @@
 							type="checkbox"
 							checked={app.waitKeywords.includes(k)}
 							onchange={(e) =>
-								app.updateVault({
-									waitKeywords: e.currentTarget.checked
-										? [...app.waitKeywords, k]
-										: app.waitKeywords.filter((w) => w !== k),
-								})}
+								settle(
+									e.currentTarget,
+									app.updateVault({
+										waitKeywords: e.currentTarget.checked
+											? [...app.waitKeywords, k]
+											: app.waitKeywords.filter((w) => w !== k),
+									}),
+									() => app.waitKeywords.includes(k),
+								)}
 						/>
 						{k}</label
 					>
@@ -290,7 +302,11 @@
 						value={app.workHours.start}
 						onchange={(e) =>
 							e.currentTarget.value &&
-							app.updateVault({ workHours: { ...app.workHours, start: e.currentTarget.value } })}
+							settle(
+								e.currentTarget,
+								app.updateVault({ workHours: { ...app.workHours, start: e.currentTarget.value } }),
+								() => app.workHours.start,
+							)}
 					/></label
 				>
 				<label class="field"
@@ -300,7 +316,11 @@
 						value={app.workHours.end}
 						onchange={(e) =>
 							e.currentTarget.value &&
-							app.updateVault({ workHours: { ...app.workHours, end: e.currentTarget.value } })}
+							settle(
+								e.currentTarget,
+								app.updateVault({ workHours: { ...app.workHours, end: e.currentTarget.value } }),
+								() => app.workHours.end,
+							)}
 					/></label
 				>
 			</div>
@@ -412,9 +432,11 @@
 					type="checkbox"
 					checked={app.logSettings.logDone}
 					onchange={(e) =>
-						app
-							.updateVault({ log: { ...(vault?.log ?? {}), logDone: e.currentTarget.checked } })
-							.then(() => (app.logSettings.logDone = e.currentTarget.checked))}
+						settle(
+							e.currentTarget,
+							app.updateVault({ log: { ...(vault?.log ?? {}), logDone: e.currentTarget.checked } }),
+							() => !!app.logSettings.logDone,
+						)}
 				/>
 				Stamp <code>CLOSED:</code> when a task is done <span class="var">org-log-done</span></label
 			>
@@ -423,9 +445,13 @@
 					type="checkbox"
 					checked={app.logSettings.logRepeat}
 					onchange={(e) =>
-						app
-							.updateVault({ log: { ...(vault?.log ?? {}), logRepeat: e.currentTarget.checked } })
-							.then(() => (app.logSettings.logRepeat = e.currentTarget.checked))}
+						settle(
+							e.currentTarget,
+							app.updateVault({
+								log: { ...(vault?.log ?? {}), logRepeat: e.currentTarget.checked },
+							}),
+							() => !!app.logSettings.logRepeat,
+						)}
 				/>
 				Record <code>LAST_REPEAT</code> and a state note when a repeating task is done
 				<span class="var">org-log-repeat</span></label
@@ -436,9 +462,11 @@
 					checked={app.logSettings.logIntoDrawer !== null}
 					onchange={(e) => {
 						const v = e.currentTarget.checked ? 'LOGBOOK' : null;
-						app
-							.updateVault({ log: { ...(vault?.log ?? {}), logIntoDrawer: v } })
-							.then(() => (app.logSettings.logIntoDrawer = v));
+						void settle(
+							e.currentTarget,
+							app.updateVault({ log: { ...(vault?.log ?? {}), logIntoDrawer: v } }),
+							() => app.logSettings.logIntoDrawer !== null,
+						);
 					}}
 				/>
 				Put state notes in a <code>:LOGBOOK:</code> drawer

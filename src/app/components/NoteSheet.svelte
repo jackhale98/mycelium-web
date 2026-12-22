@@ -2,12 +2,14 @@
 	// A note's org-roam details: rename it (updating links that used the old
 	// title), its aliases and refs, and, for a heading note, extracting it
 	// into a note of its own.
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import { href, router } from '../router.svelte';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
 	import PropertiesEditor from './PropertiesEditor.svelte';
+	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let returnFocus: HTMLElement | null = null;
@@ -59,7 +61,7 @@
 		e.preventDefault();
 		if (!node || !title.trim() || title.trim() === node.title) return;
 		const count = updateLinks ? linkCount : 0;
-		app.renameNode(node.id, title, updateLinks);
+		if (!app.renameNode(node.id, title, updateLinks)) return;
 		notice = count ? `Renamed, and updated ${count} link${count === 1 ? '' : 's'}.` : 'Renamed.';
 	}
 
@@ -69,7 +71,7 @@
 		const value = (key === 'ROAM_ALIASES' ? newAlias : newRef).trim();
 		if (!value) return;
 		const list = key === 'ROAM_ALIASES' ? aliases : refs;
-		app.setRoamValues(node.id, key, [...list, value]);
+		if (!app.setRoamValues(node.id, key, [...list, value])) return;
 		if (key === 'ROAM_ALIASES') newAlias = '';
 		else newRef = '';
 	}
@@ -88,7 +90,7 @@
 		if (!node || node.level === 0) return;
 		const id = app.extractNode(node.file, node.pos, leaveLink);
 		if (!id) {
-			notice = 'Couldn’t extract it (a note with that file name may already exist).';
+			if (!app.follower) notice = 'Couldn’t extract it.';
 			return;
 		}
 		close();
@@ -100,6 +102,7 @@
 
 <dialog
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="ns-title"
@@ -108,7 +111,6 @@
 		close();
 		returnFocus?.focus();
 	}}
-	onclick={(e) => e.target === dialog && close()}
 >
 	{#if node}
 		<div class="body">
@@ -218,6 +220,7 @@
 			{/if}
 
 			{#if notice}<p class="notice" role="status">{notice}</p>{/if}
+			<TabRefused />
 		</div>
 	{/if}
 </dialog>

@@ -7,26 +7,29 @@
 	// Each choice applies at once, with an Undo in the bar, and closes it.
 	import { addDays } from '$lib/org';
 	import { fitKeyboard } from '../actions/fit-keyboard';
+	import { closeOnBackdrop } from '../actions/close-on-backdrop';
+	import { dateField } from '../actions/date-field';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import Icon from '../components/Icon.svelte';
-	import { app, localNow } from '../state.svelte';
+	import { app } from '../state.svelte';
+	import { todayDate } from '../today.svelte';
 	import { shortDate } from '../util';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let returnFocus: HTMLElement | null = null;
+	/** A date typed in the field, waiting for Set (or Enter). */
+	let typed = $state<string | null>(null);
 
 	const target = $derived(app.quickSheet);
 	const h = $derived(target ? app.heading(target.path, target.pos) : null);
-	const today = $derived.by(() => {
-		void app.rev;
-		return localNow().date;
-	});
+	const today = $derived(todayDate());
 	const TITLES = { schedule: 'Schedule', state: 'State', priority: 'Priority' } as const;
 
 	$effect(() => {
 		if (!dialog) return;
 		if (target && !dialog.open) {
 			returnFocus = document.activeElement as HTMLElement | null;
+			typed = null;
 			dialog.showModal();
 		} else if (!target && dialog.open) dialog.close();
 	});
@@ -60,7 +63,7 @@
 	}
 	function setPriority(p: string | null) {
 		if (!target) return;
-		if (p !== (h?.priority ?? null)) app.setPriority(target.path, target.pos, p);
+		if (p !== (h?.priority ?? null)) app.setPriorityUndoable(target.path, target.pos, p);
 		close();
 	}
 </script>
@@ -68,6 +71,7 @@
 <dialog
 	use:fitKeyboard
 	use:sheetGestures
+	use:closeOnBackdrop={close}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="qs-title"
@@ -75,7 +79,6 @@
 		app.quickSheet = null;
 		returnFocus?.focus?.();
 	}}
-	onclick={(e) => e.target === dialog && close()}
 >
 	{#if target && h}
 		<div class="body">
@@ -109,11 +112,19 @@
 								type="date"
 								class="input"
 								value={h.scheduled?.date ?? ''}
-								onchange={(e) =>
-									e.currentTarget.value &&
-									schedule(e.currentTarget.value, shortDate(e.currentTarget.value))}
+								use:dateField={{
+									value: h.scheduled?.date ?? '',
+									commit: (date) => schedule(date, shortDate(date)),
+									ontyped: (date) => (typed = date),
+								}}
 							/>
 						</label>
+						{#if typed}
+							{@const date = typed}
+							<button type="button" onclick={() => schedule(date, shortDate(date))}
+								><span>Set</span><span class="hint">{shortDate(date)}</span></button
+							>
+						{/if}
 					</li>
 					{#if h.scheduled}
 						<li>

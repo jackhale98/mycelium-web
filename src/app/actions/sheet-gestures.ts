@@ -4,6 +4,8 @@
 /// start in a field, an editor or something scrolled down scroll as usual.
 /// Closing goes through dialog.close(), so each sheet's own onclose runs.
 
+import { lockScroll } from './scroll-lock';
+
 const PHONE = '(max-width: 720px)';
 
 export function sheetGestures(node: HTMLDialogElement) {
@@ -13,16 +15,9 @@ export function sheetGestures(node: HTMLDialogElement) {
 	let unlock: (() => void) | null = null;
 	function lock() {
 		if (unlock || !phone()) return;
-		const root = document.documentElement;
-		const { overflow, overscrollBehavior } = root.style;
-		const bodyOverflow = document.body.style.overflow;
-		root.style.overflow = 'hidden';
-		root.style.overscrollBehavior = 'none';
-		document.body.style.overflow = 'hidden';
+		const release = lockScroll();
 		unlock = () => {
-			root.style.overflow = overflow;
-			root.style.overscrollBehavior = overscrollBehavior;
-			document.body.style.overflow = bodyOverflow;
+			release();
 			unlock = null;
 		};
 	}

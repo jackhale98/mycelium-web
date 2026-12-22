@@ -1,28 +1,46 @@
 <script lang="ts">
 	// What counts as a stuck project in this vault: org's org-stuck-projects,
 	// all four parts. Shared by the agenda's Stuck view and Settings → Tasks.
+	import { untrack } from 'svelte';
 	import { DEFAULT_STUCK, stuckSettingsOf } from '../agenda';
 	import { app } from '../state.svelte';
 
 	let { idPrefix = 'stuck' }: { idPrefix?: string } = $props();
 
-	const current = $derived(stuckSettingsOf(app.activeVault?.stuckProjects));
+	/** The settings as stored, as text: the same text means nothing changed. */
+	const stored = $derived(JSON.stringify(stuckSettingsOf(app.activeVault?.stuckProjects)));
 	let match = $state('');
 	let keywords = $state('');
 	let tags = $state('');
 	let regexp = $state('');
 	let saved = $state<string | null>(null);
+	const typed = () => [match, keywords, tags, regexp].join('\n');
+	/** The fields as last filled in, and for which vault. */
+	let filled = { vault: '', fields: '' };
+
+	function fill() {
+		const s = stuckSettingsOf(app.activeVault?.stuckProjects);
+		match = s.match;
+		keywords = s.keywords.join(' ');
+		tags = s.tags.join(' ');
+		regexp = s.regexp;
+		filled = { vault: app.activeId, fields: typed() };
+	}
+	// Another vault, or new settings (from another tab, an import): show them,
+	// but never over something half typed.
 	$effect(() => {
-		match = current.match;
-		keywords = current.keywords.join(' ');
-		tags = current.tags.join(' ');
-		regexp = current.regexp;
+		void stored;
+		const vault = app.activeId;
+		untrack(() => {
+			if (vault !== filled.vault || typed() === filled.fields) fill();
+		});
 	});
 
 	const words = (s: string) => s.split(/[\s,:]+/).filter(Boolean);
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
+		if (!app.mayEdit()) return;
 		await app.updateVault({
 			stuckProjects: {
 				match: match.trim() || DEFAULT_STUCK.match,
@@ -31,11 +49,14 @@
 				regexp: regexp.trim(),
 			},
 		});
+		fill();
 		saved = 'Saved for this vault.';
 	}
 
 	async function reset() {
+		if (!app.mayEdit()) return;
 		await app.updateVault({ stuckProjects: { ...DEFAULT_STUCK } });
+		fill();
 		saved = 'Back to org’s default.';
 	}
 </script>
