@@ -260,6 +260,35 @@ kbd {
 	font: 500 0.6875rem/1.6 var(--font-ui);
 }
 
+/* Bottom sheets on phones: up from the edge in one movement, the page behind
+   dimming with them. (No blur there: redrawing it each frame drops frames.) */
+@media (max-width: 720px) {
+	dialog.sheet[open] {
+		animation: sheet-up 0.34s cubic-bezier(0.32, 0.72, 0, 1);
+		/* What shows below it as it moves with the keyboard is more of it, not a gap. */
+		box-shadow:
+			0 6rem var(--surface),
+			0 12rem var(--surface),
+			0 18rem var(--surface),
+			0 24rem var(--surface),
+			var(--shadow-lg);
+	}
+	dialog.sheet[open]::backdrop {
+		backdrop-filter: none;
+		animation: sheet-dim 0.3s ease-out;
+	}
+}
+@keyframes sheet-up {
+	from {
+		transform: translateY(calc(100% + var(--kb, 0px)));
+	}
+}
+@keyframes sheet-dim {
+	from {
+		opacity: 0;
+	}
+}
+
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,

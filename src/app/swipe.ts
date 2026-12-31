@@ -2,7 +2,7 @@
 /// headings in notes):
 /// - left to right: Done (Reopen on a done task), undoable;
 /// - right to left: the two buttons chosen in Settings → Tasks (Schedule and
-///   State unless changed), then More, which always opens the edit sheet.
+///   Note unless changed), then More, which always opens the edit sheet.
 /// Buttons keep their places; only a label changes (Clock in / Stop).
 
 import { addDays } from '$lib/org';
@@ -11,6 +11,7 @@ import { app, localNow, type SwipeChoice } from './state.svelte';
 
 export const SWIPE_LABELS: Record<SwipeChoice, string> = {
 	schedule: 'Schedule',
+	note: 'Note',
 	state: 'State',
 	today: 'Today',
 	tomorrow: 'Tomorrow',
@@ -40,6 +41,12 @@ export function swipeFor(
 					label: 'Schedule',
 					icon: 'calendar',
 					run: () => (app.quickSheet = { kind: 'schedule', path, pos }),
+				};
+			case 'note':
+				return {
+					label: 'Note',
+					icon: 'notes',
+					run: () => (app.headingSheet = { path, pos, notes: true }),
 				};
 			case 'state':
 				return {

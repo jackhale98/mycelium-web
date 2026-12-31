@@ -102,8 +102,8 @@ test('the largest text fits a phone', async ({ page, isMobile }) => {
 			await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
 			path,
 		).toBeLessThanOrEqual(0);
-		const menu = page.getByRole('navigation', { name: 'Quick navigation' }).getByText('Menu');
-		const box = (await menu.boundingBox())!;
+		const last = page.getByRole('navigation', { name: 'Quick navigation' }).getByText('Agenda');
+		const box = (await last.boundingBox())!;
 		expect(box.x + box.width, path).toBeLessThanOrEqual(360);
 	}
 });

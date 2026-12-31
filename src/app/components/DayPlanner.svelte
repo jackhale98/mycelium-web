@@ -488,7 +488,15 @@
 		let hold: ReturnType<typeof setTimeout> | null = null;
 		let from: { x: number; y: number } | null = null;
 		/** A swipe that started on a block or task: what it scrolls, and how fast. */
-		let pan: { el: Element; y: number; t: number; v: number; moving: boolean } | null = null;
+		let pan: {
+			el: Element;
+			row: Element | null;
+			x: number;
+			y: number;
+			t: number;
+			v: number;
+			moving: boolean;
+		} | null = null;
 		let coast: ReturnType<typeof setInterval> | null = null;
 		const stopCoast = () => {
 			if (coast) clearInterval(coast);
@@ -514,7 +522,16 @@
 			const target = (e.target as Element).closest<HTMLElement>('[data-drag]');
 			if (e.touches.length !== 1 || !t || !target) return;
 			from = { x: t.clientX, y: t.clientY };
-			pan = { el: scrollerOf(target), y: t.clientY, t: e.timeStamp, v: 0, moving: false };
+			pan = {
+				el: scrollerOf(target),
+				// The tray is a row that scrolls sideways on a phone.
+				row: target.closest('.tray ul'),
+				x: t.clientX,
+				y: t.clientY,
+				t: e.timeStamp,
+				v: 0,
+				moving: false,
+			};
 			const key = target.dataset.key!;
 			hold = setTimeout(() => {
 				hold = null;
@@ -555,6 +572,8 @@
 			const dy = t.clientY - pan.y;
 			const dt = Math.max(1, e.timeStamp - pan.t);
 			pan.el.scrollTop -= dy;
+			if (pan.row) pan.row.scrollLeft -= t.clientX - pan.x;
+			pan.x = t.clientX;
 			pan.v = 0.8 * (dy / dt) + 0.2 * pan.v;
 			pan.y = t.clientY;
 			pan.t = e.timeStamp;
@@ -1448,12 +1467,23 @@
 			order: 0;
 			position: static;
 		}
+		/* One row that scrolls sideways, so the day to put them on stays in view. */
 		.tray ul {
 			flex-direction: row;
-			flex-wrap: wrap;
+			margin-inline: -0.75rem;
+			padding-inline: 0.75rem;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scrollbar-width: none;
 		}
-		.task {
-			width: auto;
+		.tray li {
+			flex: none;
+			max-width: 15rem;
+		}
+		.task .t {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 		.scroller {
 			height: 60vh;

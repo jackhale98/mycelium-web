@@ -5,7 +5,7 @@
 import { codeFolding, foldEffect, foldedRanges, unfoldEffect } from '@codemirror/language';
 import type { EditorState, StateEffect } from '@codemirror/state';
 import type { Command, EditorView } from '@codemirror/view';
-import { foldSpan, outline, startupVisibility } from '$lib/org';
+import { drawerSpans, foldSpan, hidesDrawers, outline, startupVisibility } from '$lib/org';
 
 export type Global = 'overview' | 'contents' | 'all';
 const NEXT: Record<Global, Global> = { all: 'overview', overview: 'contents', contents: 'all' };
@@ -33,6 +33,12 @@ function foldsIn(state: EditorState, from: number, to: number) {
 	return out;
 }
 
+/** A folded drawer stays folded as headings around it open: tap its “…” to see in it. */
+const isDrawer = (state: EditorState, f: { from: number }) =>
+	/^[ \t]*:[\w-]+:[ \t]*\r?$/.test(state.sliceDoc(state.doc.lineAt(f.from).from, f.from));
+const headingFoldsIn = (state: EditorState, from: number, to: number) =>
+	foldsIn(state, from, to).filter((f) => !isDrawer(state, f));
+
 const isFolded = (state: EditorState, span: { from: number; to: number }) =>
 	foldsIn(state, span.from, span.from).some((f) => f.from === span.from);
 
@@ -49,7 +55,7 @@ export const cycleHeading: Command = (view) => {
 	if (!h) return false;
 	const whole = foldSpan(source, h.lineEnd, h.end);
 	if (!whole) return true; // nothing under it: org says so, and does nothing
-	const effects: StateEffect<unknown>[] = foldsIn(state, whole.from, whole.to).map((f) =>
+	const effects: StateEffect<unknown>[] = headingFoldsIn(state, whole.from, whole.to).map((f) =>
 		unfoldEffect.of(f),
 	);
 	const childSpans = h.children
@@ -77,7 +83,7 @@ export function setOutline(view: EditorView, to: Global) {
 	const { state } = view;
 	const source = state.doc.toString();
 	const o = outline(source);
-	const effects: StateEffect<unknown>[] = foldsIn(state, 0, state.doc.length).map((f) =>
+	const effects: StateEffect<unknown>[] = headingFoldsIn(state, 0, state.doc.length).map((f) =>
 		unfoldEffect.of(f),
 	);
 	if (to !== 'all' && o.length) {
@@ -101,6 +107,14 @@ export function cycleOutline(view: EditorView): Global {
 	const next = NEXT[globals.get(view) ?? 'all'];
 	setOutline(view, next);
 	return next;
+}
+
+/** On opening a file: its drawers closed, as org opens it (`org-cycle-hide-drawer-startup`). */
+export function foldDrawers(view: EditorView) {
+	const source = view.state.doc.toString();
+	if (!hidesDrawers(source)) return;
+	const effects = drawerSpans(source).map((s) => foldEffect.of(s));
+	if (effects.length) view.dispatch({ effects });
 }
 
 /** On opening a file: its #+STARTUP visibility, as org opens it. */

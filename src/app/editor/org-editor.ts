@@ -23,17 +23,15 @@ import {
 } from './list-commands';
 import * as table from './table-commands';
 import { cycleHeading, cycleOutlineCommand, folding } from './fold-commands';
-export { cycleOutline, startupFolds } from './fold-commands';
+export { cycleOutline, foldDrawers, startupFolds } from './fold-commands';
+export { leaveTable } from './table-view';
+export { openSearchPanel } from '@codemirror/search';
+import { redecorate } from './redecorate';
+import { tableView } from './table-view';
 import { texCompletion, texRedraw, texSupport } from './tex-editor';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
-import {
-	Annotation,
-	EditorState,
-	RangeSetBuilder,
-	StateEffect,
-	type Extension,
-} from '@codemirror/state';
+import { Annotation, EditorState, RangeSetBuilder, type Extension } from '@codemirror/state';
 import {
 	Decoration,
 	drawSelection,
@@ -65,6 +63,8 @@ export interface EditorHooks {
 	livePreview?: () => boolean;
 	/** A picture was pasted or dropped at `pos`. */
 	onImage?: (file: File, pos: number) => void;
+	/** A table shown as one was tapped, at `pos` (touch screens). Without this, tables show as source. */
+	onTable?: (view: EditorView, pos: number) => void;
 	/** Focus moved in or out, or the cursor moved (for the formatting bar). */
 	onCursor?: (view: EditorView) => void;
 	/** Link suggestions in this text: other notes' titles written as plain words. */
@@ -112,13 +112,30 @@ const mark = (cls: string, attrs?: Record<string, string>) => {
 	);
 };
 
+/**
+ * A list item's wrapped lines start under its text, not under its bullet:
+ * about as far in as its indent, bullet and checkbox take.
+ */
+function hang(text: string): Decoration | null {
+	const m = /^([ \t]*)([-+]|\d+[.)])[ \t]+(\[[ xX-]\][ \t]+)?/.exec(text);
+	if (!m) return null;
+	const em = m[1]!.length * 0.25 + (m[2]!.length > 1 ? m[2]!.length * 0.45 : 0.5) + 0.25;
+	const key = (em + (m[3] ? 1.1 : 0)).toFixed(2);
+	const cached = hangs.get(key);
+	if (cached) return cached;
+	const deco = Decoration.line({
+		class: 'cm-org-item',
+		attributes: { style: `--hang: ${key}em` },
+	});
+	hangs.set(key, deco);
+	return deco;
+}
+const hangs = new Map<string, Decoration>();
+
 function spanClass(span: HighlightSpan): string {
 	if (span.kind === 'checkbox') return `cm-org-checkbox${span.data === ' ' ? '' : ' checked'}`;
 	return `cm-org-${span.kind}`;
 }
-
-/** Redraw decorations (after the live preview setting changes). */
-export const redecorate = StateEffect.define<null>();
 
 /** Switch between live preview and source after the setting changes. */
 export function refreshPreview(view: EditorView) {
@@ -194,7 +211,8 @@ function build(
 				: info.kind
 					? `cm-org-l-${info.kind}`
 					: null;
-		if (cls) builder.add(l.from, l.from, line(cls));
+		const item = info.kind === null ? hang(l.text) : null;
+		if (cls || item) builder.add(l.from, l.from, item ?? line(cls!));
 		// A link shows its markup only while the cursor is in that link: the
 		// rest of the line keeps its folded links, so it doesn't rewrap.
 		const links = info.spans.some((sp) => sp.kind === 'link-markup')
@@ -439,10 +457,107 @@ const theme = EditorView.theme({
 		fontWeight: '700',
 		color: 'var(--accent)',
 	},
+	// A table shown as one (touch screens).
+	'.cm-org-shown-table': { margin: '0.35rem 0', fontSize: '0.92em', lineHeight: '1.4' },
+	'.cm-org-table-scroll': {
+		overflowX: 'auto',
+		overscrollBehaviorX: 'contain',
+		border: '1px solid var(--border)',
+		borderRadius: '10px',
+		background: 'var(--surface)',
+	},
+	'.cm-org-shown-table table': { minWidth: '100%', borderCollapse: 'collapse' },
+	'.cm-org-shown-table th, .cm-org-shown-table td': {
+		maxWidth: '16rem',
+		height: '2.3rem',
+		padding: '0.35rem 0.7rem',
+		borderBottom: '1px solid var(--border)',
+		textAlign: 'left',
+		whiteSpace: 'nowrap',
+		overflow: 'hidden',
+		textOverflow: 'ellipsis',
+	},
+	'.cm-org-shown-table th': { background: 'var(--surface-2)', fontWeight: '650' },
+	'.cm-org-shown-table tbody:last-child tr:last-child td': { borderBottom: '0' },
+	'.cm-org-shown-table .cm-org-cell-right': { textAlign: 'right' },
+	'.cm-org-shown-table .cm-org-cell-center': { textAlign: 'center' },
+	'.cm-org-table-edit': {
+		height: '2.25rem',
+		padding: '0 0.25rem',
+		border: '0',
+		background: 'none',
+		color: 'var(--accent)',
+		font: '600 0.82rem var(--font-ui)',
+	},
 	'.cm-panels': {
 		background: 'var(--surface-2)',
 		color: 'var(--text)',
 		borderColor: 'var(--border)',
+	},
+	// Find: one row that fits a phone; options and replacing where there's room.
+	'.cm-panels-top': { borderBottom: '1px solid var(--border)' },
+	'.cm-panel.cm-search': {
+		display: 'flex',
+		flexWrap: 'wrap',
+		alignItems: 'center',
+		gap: '0.4rem',
+		padding: '0.5rem 3rem 0.5rem 0.5rem',
+		fontFamily: 'var(--font-ui)',
+	},
+	'.cm-panel.cm-search br': { flexBasis: '100%', height: '0', content: '""' },
+	'.cm-panel.cm-search .cm-textfield': {
+		flex: '0 1 16rem',
+		minWidth: '0',
+		height: '2.25rem',
+		margin: '0',
+		padding: '0 0.7rem',
+		border: '1px solid var(--border-strong)',
+		borderRadius: '9px',
+		background: 'var(--surface)',
+		color: 'var(--text)',
+		font: '0.9rem var(--font-ui)',
+	},
+	'.cm-panel.cm-search .cm-textfield:focus': {
+		outline: 'none',
+		borderColor: 'var(--accent)',
+	},
+	'.cm-panel.cm-search .cm-button': {
+		height: '2.25rem',
+		margin: '0',
+		padding: '0 0.75rem',
+		border: '1px solid var(--border)',
+		borderRadius: '9px',
+		background: 'var(--surface)',
+		color: 'var(--text)',
+		font: '600 0.82rem var(--font-ui)',
+		textTransform: 'capitalize',
+	},
+	'.cm-panel.cm-search label': {
+		display: 'inline-flex',
+		alignItems: 'center',
+		gap: '0.3rem',
+		margin: '0 0.3rem 0 0',
+		fontSize: '0.8rem',
+	},
+	'.cm-panel.cm-search [name=close]': {
+		top: '0.5rem',
+		right: '0.4rem',
+		width: '2.25rem',
+		height: '2.25rem',
+		color: 'var(--text-muted)',
+		fontSize: '1.3rem',
+	},
+	'.cm-searchMatch': { background: 'var(--warn-soft)', borderRadius: '2px' },
+	'.cm-searchMatch-selected': {
+		background: 'color-mix(in oklab, var(--accent) 35%, transparent)',
+	},
+	'@media (max-width: 720px)': {
+		'.cm-panel.cm-search': { flexWrap: 'nowrap', padding: '0.4rem 3rem 0.4rem 0.4rem' },
+		'.cm-panel.cm-search .cm-textfield': { flex: '1 1 0', height: '2.75rem', fontSize: '16px' },
+		'.cm-panel.cm-search .cm-button': { height: '2.75rem', padding: '0 0.6rem' },
+		'.cm-panel.cm-search [name=close]': { top: '0.4rem', height: '2.75rem' },
+		'.cm-panel.cm-search br, .cm-panel.cm-search label, .cm-panel.cm-search [name=select], .cm-panel.cm-search [name=replace], .cm-panel.cm-search [name=replaceAll]':
+			{ display: 'none' },
 	},
 	'.cm-org-h': { fontFamily: 'var(--font-read)', fontWeight: '650', color: 'var(--text)' },
 	// Close to body size while editing: weight and the stars show the outline;
@@ -507,6 +622,7 @@ const theme = EditorView.theme({
 	},
 	'.cm-org-bullet': { color: 'var(--accent)', fontWeight: '700' },
 	'.cm-org-lead': { color: 'transparent' },
+	'.cm-org-item': { paddingLeft: 'calc(6px + var(--hang))', textIndent: 'calc(-1 * var(--hang))' },
 	'.cm-org-dot': { color: 'var(--accent)', fontWeight: '700', padding: '0 0.08em' },
 	'.cm-org-box': {
 		width: '0.95em',
@@ -615,6 +731,9 @@ export function createEditor(
 					'aria-label': label,
 					spellcheck: 'true',
 					autocapitalize: 'sentences',
+					// CodeMirror turns these off, as for code; this is writing.
+					autocorrect: 'on',
+					writingsuggestions: 'true',
 				}),
 				autocompletion({ override: [linkCompletion(hooks), texCompletion], icons: false }),
 				texSupport(() => hooks.livePreview?.() ?? true),
@@ -650,6 +769,7 @@ export function createEditor(
 					indentWithTab,
 				]),
 				folding,
+				hooks.onTable ? tableView(() => hooks.livePreview?.() ?? true, hooks.onTable) : [],
 				orgHighlight(hooks),
 				mentions,
 				EditorView.domEventHandlers({
@@ -704,7 +824,7 @@ export function createEditor(
 					if (u.docChanged || u.selectionSet || u.focusChanged) hooks.onCursor?.(u.view);
 				}),
 				// Keep the cursor clear of the formatting bar floating above the keyboard.
-				EditorView.scrollMargins.of(() => ({ bottom: 64 + navHeight() })),
+				EditorView.scrollMargins.of(() => ({ bottom: 72 + navHeight() })),
 				theme,
 			],
 		}),

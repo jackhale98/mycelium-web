@@ -96,6 +96,15 @@ function selectedLines(state: EditorState) {
 	return out;
 }
 
+/** Start of the heading line at or above the cursor, or null before the first one. */
+export function headingAbove(state: EditorState): number | null {
+	for (let n = state.doc.lineAt(state.selection.main.head).number; n >= 1; n -= 1) {
+		const line = state.doc.line(n);
+		if (/^\*+[ \t]/.test(line.text)) return line.from;
+	}
+	return null;
+}
+
 /** The heading level of the cursor's line (0 for none). */
 export function headingLevelAt(state: EditorState): number {
 	return HEADLINE_RE.exec(state.doc.lineAt(state.selection.main.head).text)?.[1]!.length ?? 0;

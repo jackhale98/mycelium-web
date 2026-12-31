@@ -11,6 +11,7 @@
 		activeFilters,
 		weekAgenda,
 		weekStart,
+		withAppointments,
 		stuckProjects,
 		stuckSettingsOf,
 		compileFilter,
@@ -24,7 +25,7 @@
 	import { app, localNow } from '../state.svelte';
 	import { onNewDay, todayDate } from '../today.svelte';
 	import { usePane } from '../panes.svelte';
-	import { longDate } from '../util';
+	import { isoWeek, longDate } from '../util';
 	import { addDays } from '$lib/org';
 	import Icon from '../components/Icon.svelte';
 	import StuckEditor from '../components/StuckEditor.svelte';
@@ -128,7 +129,8 @@
 
 	const groups = $derived.by(() => {
 		void app.rev;
-		return groupAgenda(app.vault, today, 7, compiled.keep);
+		const { keep } = compiled;
+		return withAppointments(app.vault, groupAgenda(app.vault, today, 7, keep), today, 7, keep);
 	});
 	const filtered = $derived(activeFilters(filter) > 0);
 
@@ -142,7 +144,7 @@
 
 	const sections = $derived(
 		[
-			{ id: 'overdue', title: 'Overdue', items: groups.overdue, empty: 'Nothing overdue.' },
+			{ id: 'overdue', title: 'Overdue', items: groups.overdue, empty: '' },
 			{ id: 'today', title: 'Today', items: groups.today, empty: 'Nothing scheduled today.' },
 			{
 				id: 'upcoming',
@@ -151,12 +153,7 @@
 				empty: 'A quiet week ahead.',
 			},
 			{ id: 'later', title: 'Later', items: groups.later, empty: '' },
-			{
-				id: 'unscheduled',
-				title: 'Unscheduled',
-				items: groups.unscheduled,
-				empty: 'Every task has a date.',
-			},
+			{ id: 'unscheduled', title: 'Unscheduled', items: groups.unscheduled, empty: '' },
 			{ id: 'done', title: 'Recently done', items: groups.done.slice(0, 8), empty: '' },
 		]
 			.map((s) => (filtered ? { ...s, empty: 'Nothing matches the filters.' } : s))
@@ -229,8 +226,17 @@
 			day: 'numeric',
 			month: 'short',
 		});
+	const weekday = (date: string) =>
+		new Date(`${date}T12:00`).toLocaleDateString(undefined, { weekday: 'short' });
+	/** From the strip of days to a day's list. */
+	function goToDay(date: string) {
+		const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+		document
+			.getElementById(`wk-${date}`)
+			?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+	}
 	const weekLabel = $derived(
-		`${new Date(`${start}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} – ${new Date(`${addDays(start, 6)}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`,
+		`${new Date(`${start}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} – ${new Date(`${addDays(start, 6)}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · W${isoWeek(start)}`,
 	);
 </script>
 
@@ -238,6 +244,10 @@
 	<header>
 		<p class="eyebrow">{longDate(today)}</p>
 		<h1>Agenda</h1>
+		<!-- Phones: in place of the bar below, a button for the capture sheet. -->
+		<button type="button" class="btn primary add" onclick={() => app.addTask()}
+			><Icon name="plus" size={18} />Add task</button
+		>
 		<div class="segmented mode" role="radiogroup" aria-label="Agenda view">
 			{#each MODES as m (m)}
 				<button type="button" role="radio" aria-checked={mode === m} onclick={() => setMode(m)}
@@ -327,17 +337,42 @@
 				>
 			{/if}
 		</nav>
+		<!-- The week at a glance; a day goes to its list. -->
+		<ul class="strip" aria-label="Days">
+			{#each days as day (day.date)}
+				<li>
+					<button
+						type="button"
+						class:today={day.date === today}
+						class:past={day.date < today}
+						aria-label={`${dayLabel(day.date)}: ${day.items.length} item${day.items.length === 1 ? '' : 's'}`}
+						onclick={() => goToDay(day.date)}
+						><span class="dow">{weekday(day.date)}</span><span class="dom"
+							>{Number(day.date.slice(8))}</span
+						><span class="n" class:none={!day.items.length}>{day.items.length || '·'}</span></button
+					>
+				</li>
+			{/each}
+		</ul>
 		{#each days as day (day.date)}
 			<section
 				class="group day"
 				class:today={day.date === today}
 				class:past={day.date < today}
+				class:empty={!day.items.length}
 				aria-labelledby={`wk-${day.date}`}
 			>
 				<h2 id={`wk-${day.date}`}>
-					{dayLabel(day.date)}{#if day.date === today}<span class="now">Today</span>{/if}<span
-						class="count">{day.items.length}</span
-					>
+					{dayLabel(day.date)}{#if day.date === today}<span class="now">Today</span
+						>{/if}{#if day.items.length}<span class="count">{day.items.length}</span>{:else}<span
+							class="free">Nothing planned</span
+						>{/if}{#if day.date >= today}<button
+							type="button"
+							class="add-day"
+							aria-label={`Add a task on ${dayLabel(day.date)}`}
+							title="Add a task on this day"
+							onclick={() => app.addTask(day.date)}><Icon name="plus" size={16} /></button
+						>{/if}
 				</h2>
 				{#if day.items.length}
 					<AgendaList items={day.items} {today} {onTop} date={day.date} grid={day.date === today} />
@@ -370,9 +405,12 @@
 	header {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: end;
+		align-items: center;
 		gap: 0.5rem 1rem;
 		margin-bottom: 1rem;
+	}
+	.add {
+		display: none;
 	}
 	header > :first-child {
 		flex-basis: 100%;
@@ -384,25 +422,58 @@
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
-	/* Narrow phones: one row, the width shared out, so all six fit (two rows with large text). */
-	@media (max-width: 560px) {
-		/* The switcher sits just under the title: more room for the agenda. */
+	/* Phones: the date under the title, with Add beside them, then the switcher:
+	   the first task is as far up as it goes. */
+	@media (max-width: 720px) {
+		header {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			gap: 0 0.75rem;
+			margin-bottom: 0.75rem;
+		}
 		header h1 {
-			margin-bottom: 0.25rem;
+			grid-area: 1 / 1;
+			margin: 0;
+			font-size: 1.9rem;
+			line-height: 1.15;
+		}
+		header .eyebrow {
+			grid-area: 2 / 1;
+			margin: 0;
+			color: var(--text-muted);
+			font-size: 0.82rem;
+			font-weight: 550;
+			letter-spacing: 0;
+			text-transform: none;
+		}
+		.add {
+			display: inline-flex;
+			grid-area: 1 / 2 / 3 / 3;
+			align-self: center;
+			height: 2.75rem;
+			padding: 0 1rem 0 0.75rem;
+			border-radius: 999px;
 		}
 		.mode {
+			grid-column: 1 / -1;
+			margin: 0.85rem 0 0;
+		}
+	}
+	/* Narrow phones: one row, the width shared out, so all six fit (two rows with large text). */
+	@media (max-width: 560px) {
+		.mode {
 			width: 100%;
-			margin-left: 0;
 		}
 		.mode button {
 			flex: 1 1 0;
 			justify-content: center;
 			min-width: max-content;
+			height: 2.25rem;
 			padding: 0 0.25rem;
 			font-size: 0.8rem;
 		}
 	}
-	/* Phones add tasks with the capture sheet (swipe up), not this bar. */
+	/* Phones add tasks with the button above (the capture sheet), not this bar. */
 	@media (max-width: 720px) {
 		.agenda-page :global(.quick-add) {
 			display: none;
@@ -442,8 +513,98 @@
 		color: var(--accent-strong);
 		font-size: 0.72rem;
 	}
-	.day.past h2 {
+	.day {
+		/* A day jumped to from the strip isn't hidden under the page's edge. */
+		scroll-margin-top: 1rem;
+	}
+	.day h2 {
+		scroll-margin-top: 1rem;
+	}
+	.day.today h2 {
+		color: var(--accent-strong);
+	}
+	/* A free day is one line. */
+	.day.empty {
+		margin-top: 0.5rem;
+	}
+	.day.empty h2 {
+		margin: 0;
+		padding-block: 0.25rem;
+		border-bottom: 0;
+	}
+	.free {
+		color: var(--text-faint);
+		font-weight: 500;
+	}
+	.add-day {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
+		margin: -0.5rem 0 -0.5rem auto;
+		border: 0;
+		border-radius: 8px;
+		background: none;
 		color: var(--text-muted);
+	}
+	.add-day:hover {
+		background: var(--surface-2);
+		color: var(--accent);
+	}
+	@media (pointer: coarse) {
+		.add-day {
+			width: 2.75rem;
+			height: 2.75rem;
+			margin-block: -0.75rem;
+		}
+	}
+	.strip {
+		display: grid;
+		grid-template-columns: repeat(7, minmax(0, 1fr));
+		gap: 0.25rem;
+		max-width: 40rem;
+		margin: 0.75rem 0 0;
+		padding: 0;
+		list-style: none;
+	}
+	.strip button {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.1rem;
+		width: 100%;
+		padding: 0.45rem 0 0.4rem;
+		overflow: hidden;
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		background: var(--surface);
+		color: var(--text);
+	}
+	.strip button:hover {
+		border-color: var(--accent);
+	}
+	.strip .past {
+		background: none;
+		color: var(--text-muted);
+	}
+	.strip .today {
+		border-color: var(--accent);
+		background: var(--accent-soft);
+		color: var(--accent-strong);
+	}
+	.strip .dow {
+		font-size: 0.7rem;
+		font-weight: 600;
+	}
+	.strip .dom {
+		font-size: 1.05rem;
+		font-weight: 650;
+		font-variant-numeric: tabular-nums;
+	}
+	.strip .n {
+		color: var(--text-muted);
+		font-size: 0.7rem;
+		font-weight: 600;
 	}
 	/* Every view takes the full width, so switching views never resizes the page. */
 	.agenda-page {
@@ -459,7 +620,7 @@
 		text-transform: uppercase;
 	}
 	h1 {
-		margin: 0 0 1.5rem;
+		margin: 0;
 		font-family: var(--font-read);
 		font-size: 2.6rem;
 		font-weight: 600;
@@ -475,11 +636,9 @@
 		margin: 0 0 0.25rem;
 		padding-bottom: 0.5rem;
 		border-bottom: 1px solid var(--border-strong);
-		font-size: 0.8rem;
+		color: var(--text);
+		font-size: 1rem;
 		font-weight: 650;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
-		color: var(--text-muted);
 	}
 	h2.alert {
 		color: var(--danger);
@@ -497,7 +656,10 @@
 	}
 	@media (max-width: 720px) {
 		.agenda-page {
-			padding: 1.75rem 1rem 6rem;
+			padding: 1rem 1rem 6rem;
+		}
+		.group {
+			margin-top: 1.25rem;
 		}
 		/* The month fits the screen; its day drawer holds the rest. */
 		.agenda-page.fit {
@@ -508,8 +670,8 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		margin: -0.5rem 0 1rem;
-		padding: 0.6rem 0.5rem 0.6rem 0.85rem;
+		margin: -0.25rem 0 0.75rem;
+		padding: 0.35rem 0.25rem 0.6rem 0.85rem;
 		border-radius: 12px;
 		background: var(--accent-softer, var(--accent-soft));
 		color: var(--text-2);

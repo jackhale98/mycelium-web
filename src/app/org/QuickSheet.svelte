@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A small sheet of choices for one heading, opened from a swipe:
-	// - schedule: Today, Tomorrow, the weekend, next week, a date of your
-	//   choosing, or none (its time and repeater stay);
+	// - schedule, deadline: Today, Tomorrow, the weekend, next week, a date of
+	//   your choosing, or none (its time and repeater stay), and a time;
 	// - state: the file's TODO keywords, or none;
 	// - priority: A, B, C or none.
 	// Each choice applies at once, with an Undo in the bar, and closes it.
@@ -16,19 +16,25 @@
 	import { shortDate } from '../util';
 
 	let dialog: HTMLDialogElement | undefined = $state();
-	let returnFocus: HTMLElement | null = null;
 	/** A date typed in the field, waiting for Set (or Enter). */
 	let typed = $state<string | null>(null);
 
 	const target = $derived(app.quickSheet);
 	const h = $derived(target ? app.heading(target.path, target.pos) : null);
 	const today = $derived(todayDate());
-	const TITLES = { schedule: 'Schedule', state: 'State', priority: 'Priority' } as const;
+	const TITLES = {
+		schedule: 'Schedule',
+		deadline: 'Deadline',
+		state: 'State',
+		priority: 'Priority',
+	} as const;
+	const kind = $derived(target?.kind === 'deadline' ? 'DEADLINE' : 'SCHEDULED');
+	/** The date being changed, as it is now. */
+	const ts = $derived((target?.kind === 'deadline' ? h?.deadline : h?.scheduled) ?? null);
 
 	$effect(() => {
 		if (!dialog) return;
 		if (target && !dialog.open) {
-			returnFocus = document.activeElement as HTMLElement | null;
 			typed = null;
 			dialog.showModal();
 		} else if (!target && dialog.open) dialog.close();
@@ -53,8 +59,13 @@
 
 	function schedule(date: string | null, label: string) {
 		if (!target) return;
-		app.scheduleTask(target.path, target.pos, date, label);
+		app.scheduleTask(target.path, target.pos, date, label, kind);
 		close();
+	}
+	/** Set or take off the time; the sheet stays, as a date often follows. */
+	function setTime(time: string) {
+		if (!target || !ts) return;
+		app.setPlanningDate(target.path, target.pos, kind, time ? `${ts.date}T${time}` : ts.date);
 	}
 	function setState(keyword: string | null) {
 		if (!target) return;
@@ -77,7 +88,6 @@
 	aria-labelledby="qs-title"
 	onclose={() => {
 		app.quickSheet = null;
-		returnFocus?.focus?.();
 	}}
 >
 	{#if target && h}
@@ -93,13 +103,13 @@
 				>
 			</header>
 
-			{#if target.kind === 'schedule'}
+			{#if target.kind === 'schedule' || target.kind === 'deadline'}
 				<ul class="choices">
 					{#each days as d (d.label)}
 						<li>
 							<button
 								type="button"
-								class:current={h.scheduled?.date === d.date}
+								class:current={ts?.date === d.date}
 								onclick={() => schedule(d.date, d.label)}
 								><span>{d.label}</span><span class="hint">{shortDate(d.date)}</span></button
 							>
@@ -111,9 +121,9 @@
 							<input
 								type="date"
 								class="input"
-								value={h.scheduled?.date ?? ''}
+								value={ts?.date ?? ''}
 								use:dateField={{
-									value: h.scheduled?.date ?? '',
+									value: ts?.date ?? '',
 									commit: (date) => schedule(date, shortDate(date)),
 									ontyped: (date) => (typed = date),
 								}}
@@ -126,10 +136,26 @@
 							>
 						{/if}
 					</li>
-					{#if h.scheduled}
+					{#if ts}
 						<li>
-							<button type="button" class="remove" onclick={() => schedule(null, 'Unscheduled')}
-								><span>No schedule</span><span class="hint">was {shortDate(h.scheduled.date)}</span
+							<label class="pick">
+								<span>Time</span>
+								<input
+									type="time"
+									class="input"
+									value={ts.time ?? ''}
+									onchange={(e) => setTime(e.currentTarget.value)}
+								/>
+							</label>
+						</li>
+						<li>
+							<button
+								type="button"
+								class="remove"
+								onclick={() =>
+									schedule(null, target.kind === 'deadline' ? 'No deadline' : 'Unscheduled')}
+								><span>{target.kind === 'deadline' ? 'No deadline' : 'No schedule'}</span><span
+									class="hint">was {shortDate(ts.date)}</span
 								></button
 							>
 						</li>
@@ -273,7 +299,6 @@
 			margin: auto 0 var(--kb, 0px);
 			border-width: 1px 0 0;
 			border-radius: 20px 20px 0 0;
-			animation: up 0.22s var(--ease);
 		}
 		.body {
 			padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
@@ -285,12 +310,6 @@
 			margin: 0.2rem auto 0;
 			border-radius: 999px;
 			background: var(--border-strong);
-		}
-	}
-	@keyframes up {
-		from {
-			transform: translateY(40%);
-			opacity: 0.4;
 		}
 	}
 </style>

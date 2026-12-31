@@ -20,7 +20,9 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   and checkboxes draw as such, and inline maths shows typeset (or switch to
   plain source in Settings). Typing `[[` links to any note — or creates one.
   A formatting bar (above the keyboard on phones) makes headings, TODOs,
-  emphasis, lists and checkboxes without typing org markup.
+  dates, emphasis, lists and checkboxes without typing org markup. On
+  phones, tables show drawn, and a tap edits them in a sheet; drawers open
+  folded, as in Emacs.
 - **Tabs and split view** on wide screens: ⌘/Ctrl-click a link for a new
   tab, Alt-click to open it beside; each pane reads or edits on its own, and
   each vault remembers its layout.
@@ -103,7 +105,10 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   or a board with a column per TODO state and rows by tag, category or
   note) with org's filters and tag/property match strings. Appointments
   (plain active timestamps in a heading's text) show on their days; drag to
-  reschedule or to change state, or use the menus.
+  reschedule or to change state, or use the menus. Rows read as org's do
+  (category, `Sched. 2x` or `In 3 d.`, `TODO [#A]` and the heading,
+  `:tags:`); tick one to finish it, tap its date to move it, or open it to
+  read, tick off and write its notes.
 - **Graph** of the whole vault or the neighbourhood of a note, with a
   random note to wander from.
 - **Git, not a sync service.** Edits autosave to the working tree; you review

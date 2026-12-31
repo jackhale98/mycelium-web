@@ -182,7 +182,7 @@ test('refiling from a heading’s sheet closes it', async ({ page, isMobile }) =
 	await expect.poll(() => read(page, 'other.org')).toContain('TODO Alpha');
 	// It used to stay open, on the next heading.
 	await expect(page.locator('dialog[open]')).toHaveCount(0);
-	expect(await read(page, 'garden.org')).toContain('* TODO Beta');
+	await expect.poll(() => read(page, 'garden.org')).toContain('* TODO Beta\nbeta text');
 	// And the page scrolls again.
 	await expect(page.locator('html')).toHaveCSS('overflow-y', /auto|visible|scroll/);
 });
@@ -232,9 +232,16 @@ test('dates: an end time moves along, and a half-typed date changes nothing', as
 		.first()
 		.click();
 	const card = page.getByRole('group', { name: 'Heading properties' });
-	// As the browser's calendar does it: the value, then one change.
+	// As the browser's calendar does it: the value, then one change. The times stay.
 	await card.getByLabel('Scheduled', { exact: true }).evaluate((el: HTMLInputElement) => {
-		el.value = '2026-03-12T14:00';
+		el.value = '2026-03-12';
+		el.dispatchEvent(new Event('change', { bubbles: true }));
+	});
+	await expect
+		.poll(() => read(page, 'garden.org'))
+		.toContain('SCHEDULED: <2026-03-12 Thu 10:00-11:30>');
+	await card.getByLabel('Scheduled time').evaluate((el: HTMLInputElement) => {
+		el.value = '14:00';
 		el.dispatchEvent(new Event('change', { bubbles: true }));
 	});
 	await expect
@@ -583,14 +590,27 @@ test('a second tap on a note in the graph opens it', async ({ page, isMobile }) 
 	await page.goto('app#/graph');
 	const canvas = page.locator('.graph canvas');
 	await expect(canvas).toBeVisible();
-	// Once settled, the only note is in the middle of what the controls leave.
+	// The only note is a dot halfway across: tap it where it's drawn (it moves
+	// up, sooner or later, to make room for the note's card).
+	const dot = () =>
+		canvas.evaluate((el: HTMLCanvasElement) => {
+			const box = el.getBoundingClientRect();
+			const line = el.getContext('2d')!.getImageData(el.width >> 1, 0, 1, el.height).data;
+			const solid = (y: number) => y < el.height && line[y * 4 + 3]! > 200;
+			let from = 0;
+			while (from < el.height && !solid(from)) from += 1;
+			let to = from;
+			while (solid(to)) to += 1;
+			if (to === from) return null;
+			return {
+				x: box.x + box.width / 2,
+				y: box.y + (((from + to) / 2) * box.height) / el.height,
+			};
+		});
 	const tap = async () => {
 		await page.waitForTimeout(1500);
-		const at = await page.evaluate(() => {
-			const box = document.querySelector('.graph canvas')!.getBoundingClientRect();
-			const controls = document.querySelector<HTMLElement>('.graph .controls')!.offsetHeight;
-			return { x: box.x + box.width / 2, y: box.y + (box.height - controls - 16) / 2 };
-		});
+		await expect.poll(dot).not.toBeNull();
+		const at = (await dot())!;
 		await page.touchscreen.tap(at.x, at.y);
 	};
 	await tap();

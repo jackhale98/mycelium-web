@@ -29,6 +29,7 @@ import {
 	durationToMinutes,
 	durationUnits,
 	effortValue,
+	getEntryText,
 	getPlanning,
 	makeTimestamp,
 	withTimestamp,
@@ -62,6 +63,7 @@ import {
 	parseSearchOption,
 	splitLines,
 	subtreeEnd,
+	setEntryText,
 	setPlanning,
 	setPriority,
 	setProperty,
@@ -141,6 +143,7 @@ function readTextSize(): number {
 /** What a task's swipe tray can hold (before More, which always ends it). */
 export const SWIPE_CHOICES = [
 	'schedule',
+	'note',
 	'state',
 	'today',
 	'tomorrow',
@@ -150,7 +153,7 @@ export const SWIPE_CHOICES = [
 	'archive',
 ] as const;
 export type SwipeChoice = (typeof SWIPE_CHOICES)[number];
-export const DEFAULT_SWIPE_TRAY: SwipeChoice[] = ['schedule', 'state'];
+export const DEFAULT_SWIPE_TRAY: SwipeChoice[] = ['schedule', 'note'];
 const SWIPE_TRAY_KEY = 'mycelium:swipe-tray';
 const SWIPE_HINT_KEY = 'mycelium:swipe-hint';
 function readSwipeTray(): SwipeChoice[] {
@@ -299,7 +302,7 @@ class AppState {
 	swipeHintSeen = $state(readLocal(SWIPE_HINT_KEY) === '1');
 	/** A small sheet of quick choices for a heading: when, which state, which priority. */
 	quickSheet = $state<{
-		kind: 'schedule' | 'state' | 'priority';
+		kind: 'schedule' | 'deadline' | 'state' | 'priority';
 		path: string;
 		pos: number;
 	} | null>(null);
@@ -441,17 +444,23 @@ class AppState {
 	takingOver = $state(false);
 	/** Where the editor should put the cursor when it next opens (a heading's offset). */
 	editAt = $state<number | null>(null);
-	/** The heading open in the heading sheet, if any. */
-	headingSheet = $state<{ path: string; pos: number } | null>(null);
+	/** The heading open in the heading sheet, if any; `notes`: with the cursor in its notes. */
+	headingSheet = $state<{ path: string; pos: number; notes?: boolean } | null>(null);
 	/** The habit details sheet (its graph, streak and rate), for the heading at `pos`. */
 	habitSheet = $state<{ path: string; pos: number } | null>(null);
 	/** A note's details sheet: rename, aliases, refs, extract. */
 	noteSheet = $state<{ id: string } | null>(null);
 	/**
 	 * The quick capture sheet: open with a template chosen, and text to start
-	 * from; `saved` runs once it's captured (closing the sheet doesn't).
+	 * from; `date` is the day a task goes on when its text names none; `saved`
+	 * runs once it's captured (closing the sheet doesn't).
 	 */
-	captureSheet = $state<{ templateId?: string; text?: string; saved?: () => void } | null>(null);
+	captureSheet = $state<{
+		templateId?: string;
+		text?: string;
+		date?: string;
+		saved?: () => void;
+	} | null>(null);
 	/** "Saved to …" after a capture, with the note to open. */
 	captureNotice = $state<{ label: string; id: string | null; path: string } | null>(null);
 	/** Open the new-note dialog, optionally with a title. */
@@ -1406,9 +1415,20 @@ class AppState {
 
 	/**
 	 * Read a quick-add line. `keep` names parts (by their words, any case) to
-	 * leave in the title as written, as their chips' × does.
+	 * leave in the title as written, as their chips' × does. `date` is the day
+	 * it's scheduled for when the text names none.
 	 */
-	quickAdd(text: string, keep: readonly string[] = []): QuickAdd {
+	quickAdd(text: string, keep: readonly string[] = [], date?: string): QuickAdd {
+		const q = this.#readQuickAdd(text, keep);
+		if (!date || q.deadline || q.parts.some((p) => p.kind === 'date' || p.kind === 'repeat'))
+			return q;
+		return {
+			...q,
+			scheduled: { ...(q.scheduled ?? { time: null, endTime: null }), date },
+		};
+	}
+
+	#readQuickAdd(text: string, keep: readonly string[]): QuickAdd {
 		const options = { today: localNow().date, keywords: this.vault.keywords };
 		const first = parseQuickAdd(text, options);
 		const kept = new Set(keep.map((k) => k.toLowerCase()));
@@ -1430,11 +1450,15 @@ class AppState {
 			link?: string;
 			/** A quick add's parts to keep as words. */
 			keep?: readonly string[];
+			/** The day a quick add is for, when its text names none. */
+			date?: string | undefined;
 		},
 	): CaptureResult | null {
 		const now = localNow();
 		const quick =
-			template.parse && template.type === 'entry' ? this.quickAdd(input.text, input.keep) : null;
+			template.parse && template.type === 'entry'
+				? this.quickAdd(input.text, input.keep, input.date)
+				: null;
 		const ctx = {
 			now,
 			text: quick ? quick.title : input.text.trim(),
@@ -1933,16 +1957,21 @@ class AppState {
 	 * Schedule a task for `date` (keeping its time and repeater), or remove its
 	 * schedule, undoable for a few seconds. `label` names the day for the bar.
 	 */
-	scheduleTask(path: string, offset: number, date: string | null, label: string) {
+	scheduleTask(
+		path: string,
+		offset: number,
+		date: string | null,
+		label: string,
+		kind: 'SCHEDULED' | 'DEADLINE' = 'SCHEDULED',
+	) {
 		const file = this.vault.file(path);
 		if (!file) return;
-		const time = getPlanning(file.source, offset, file.index.keywords).SCHEDULED?.time;
+		const time = getPlanning(file.source, offset, file.index.keywords)[kind]?.time;
 		const title = this.#headingTitle(path, offset);
 		this.#undoable(
 			path,
 			`${label}: ${title}`,
-			() =>
-				this.setPlanningDate(path, offset, 'SCHEDULED', date && time ? `${date}T${time}` : date),
+			() => this.setPlanningDate(path, offset, kind, date && time ? `${date}T${time}` : date),
 			'calendar',
 		);
 	}
@@ -1980,6 +2009,36 @@ class AppState {
 			`${keyword ?? 'No state'}: ${title}`,
 			() => this.setTodo(path, offset, keyword),
 			'check',
+		);
+	}
+
+	/** Add a task from the agenda: the capture sheet, on the template that reads quick adds. */
+	addTask(date?: string) {
+		const template = this.captureTemplates.find((t) => t.parse && t.type === 'entry');
+		this.captureSheet = {
+			...(template ? { templateId: template.id } : {}),
+			...(date ? { date } : {}),
+		};
+	}
+
+	/** What's written under a heading (not its dates, drawers or subheadings); null if it's gone. */
+	entryText(path: string, pos: number): string | null {
+		void this.rev;
+		const file = this.vault.file(path);
+		return (
+			(file &&
+				getEntryText(file.source, pos, file.index.keywords, this.logSettings.logIntoDrawer)) ??
+			null
+		);
+	}
+
+	/** Change what's written under a heading; false if it couldn't be. */
+	setEntryText(path: string, pos: number, text: string): boolean {
+		const kw = this.vault.file(path)?.index.keywords;
+		return this.#edit(
+			path,
+			(s) => setEntryText(s, pos, text, kw, this.logSettings.logIntoDrawer),
+			`Edit “${this.#headingTitle(path, pos)}”`,
 		);
 	}
 

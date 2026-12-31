@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { EditorView } from '@codemirror/view';
-	import { nextTodoKeyword } from '$lib/org';
+	import { drawerSpans, hidesDrawers, nextTodoKeyword } from '$lib/org';
 	import { editorAnchor, restoreEditor, type Anchor } from '../anchor';
 	import { href } from '../router.svelte';
 	import { flushSync } from 'svelte';
@@ -10,6 +10,7 @@
 	import FormatBar, { type FormatAction } from './FormatBar.svelte';
 	import { findMentions } from '$lib/vault/mentions';
 	import { keepBoth, keepDraft } from '../drafts';
+	import { linkAt, type LinkHere } from './link-at';
 	import { editorText, toEditor, toSource, withEol } from './eol';
 
 	let {
@@ -49,10 +50,15 @@
 		return at && { ...at, pos: toSource(source(), at.pos) };
 	}
 
+	/** Touch screens: tables show as tables, and edit in their sheet. */
+	const touch = matchMedia('(pointer: coarse)').matches;
+	let outOfTable: ((view: EditorView) => void) | null = null;
+
 	let host: HTMLDivElement | undefined = $state();
 	let view: EditorView | null = null;
 	let sync: ((view: EditorView, text: string) => void) | null = null;
 	let refresh: ((view: EditorView) => void) | null = null;
+	let find: ((view: EditorView) => boolean) | null = null;
 	let linkHere: ((view: EditorView) => boolean) | null = null;
 	/** A note's source URL was just pasted: offer the note's link instead. */
 	let refPaste = $state<{
@@ -106,11 +112,23 @@
 		view.focus();
 	}
 	const source = () => app.vault.file(path)?.source ?? '';
+	/** What shows until the editor is up: the text as it will be, drawers closed. */
+	function waiting(): string {
+		let text = source();
+		if (app.livePreview && hidesDrawers(text))
+			for (const d of drawerSpans(text).reverse())
+				text = `${text.slice(0, d.from)} … ${text.slice(d.to)}`;
+		return text;
+	}
 	/** The file's text when the editor last matched it: what `pending` is an edit of. */
 	let base = '';
 	let pending: string | null = null;
 	let focused = $state(false);
 	let level = $state(0);
+	/** The heading the cursor is in or under (its line's start in the editor), if any. */
+	let heading = $state<number | null>(null);
+	/** The link at the cursor. */
+	let link = $state<LinkHere | null>(null);
 	let commands: typeof import('./format-commands') | null = null;
 	let history: typeof import('@codemirror/commands') | null = null;
 	let lists: typeof import('./list-commands') | null = null;
@@ -128,6 +146,16 @@
 		if (now === undefined) return;
 		app.setSource(path, now === base ? typed : keepBoth(base, typed, now));
 		base = source();
+	}
+
+	/** What the button for a link says: its text, its note's title, or its site. */
+	function linkLabel({ target, text }: LinkHere): string {
+		if (text) return `“${text}”`;
+		if (/^https?:/i.test(target)) return target.replace(/^https?:\/\/(www\.)?/i, '').split('/')[0]!;
+		const title = target.startsWith('id:')
+			? app.vault.nodes.get(target.slice(3))?.title
+			: target.replace(/^roam:/, '');
+		return title ? `“${title}”` : 'link';
 	}
 
 	function follow(target: string, beside = false) {
@@ -156,6 +184,9 @@
 					linkAtCursor,
 					cycleOutline: cycle,
 					startupFolds,
+					foldDrawers,
+					leaveTable,
+					openSearchPanel,
 				},
 				format,
 				cm,
@@ -165,6 +196,7 @@
 			]) => {
 				if (cancelled || !host) return;
 				linkHere = linkAtCursor;
+				find = openSearchPanel;
 				outlineCycle = cycle;
 				tables = table;
 				texTools = tex;
@@ -201,9 +233,14 @@
 							if (refTimer) clearTimeout(refTimer);
 							refTimer = setTimeout(() => (refPaste = null), 12_000);
 						},
+						...(touch ? { onTable: openTable } : {}),
 						onCursor(v) {
 							focused = v.hasFocus;
 							level = format.headingLevelAt(v.state);
+							heading = format.headingAbove(v.state);
+							const { head } = v.state.selection.main;
+							const line = v.state.doc.lineAt(head);
+							link = linkAt(line.text, head - line.from);
 						},
 						onChange(text) {
 							pending = text;
@@ -217,6 +254,8 @@
 				const v = view;
 				// Opened by itself (not from reading, or at a heading): #+STARTUP folds.
 				if (!anchor && focusAt === null) startupFolds(v);
+				if (app.livePreview) foldDrawers(v);
+				outOfTable = touch ? leaveTable : null;
 				// The editor measures its lines in the next frame; the swap waits for
 				// that, then happens before the browser paints: one move, no gap.
 				requestAnimationFrame(() => {
@@ -228,6 +267,7 @@
 						const pos = Math.min(toEditor(base, anchor.pos), v.state.doc.length);
 						v.dispatch({ selection: { anchor: pos } });
 						restoreEditor(v, { ...anchor, pos });
+						outOfTable?.(v);
 						// The cursor is already on screen: focusing mustn't scroll to it again.
 						v.contentDOM.focus({ preventScroll: true });
 					} else {
@@ -303,16 +343,16 @@
 		(v.constructor as typeof EditorView).scrollIntoView(pos, { y: 'center' });
 
 	/** In a table: edit it in the table sheet. Elsewhere: insert a new table (and edit it, on touch screens). */
-	function openTable(v: EditorView) {
+	function openTable(v: EditorView, at?: number) {
 		if (!tables) return;
-		if (!tables.tableHere(v.state)) {
+		if (at === undefined && !tables.tableHere(v.state)) {
 			tables.insertTable(v);
 			if (!matchMedia('(pointer: coarse)').matches) {
 				v.focus();
 				return;
 			}
 		}
-		const offset = v.state.doc.lineAt(v.state.selection.main.head).from;
+		const offset = v.state.doc.lineAt(at ?? v.state.selection.main.head).from;
 		save();
 		// Let go of the keyboard first: it closing and reopening around the sheet
 		// would scroll the page away. Afterwards, bring the table back into view.
@@ -321,14 +361,21 @@
 			path,
 			offset: toSource(source(), offset),
 			done: () => {
-				const t = tables?.tableHere(v.state);
-				const at = Math.min(offset, v.state.doc.length);
-				v.dispatch({
-					selection: { anchor: t ? t.table.from : at },
-					effects: centerOn(v, at),
-				});
+				const back = Math.min(offset, v.state.doc.length);
+				v.dispatch({ selection: { anchor: back }, effects: centerOn(v, back) });
+				outOfTable?.(v);
 			},
 		};
+	}
+
+	/** Set or change the date of the heading the cursor is under, in the sheet with Today, Tomorrow… */
+	function schedule(v: EditorView) {
+		if (heading === null) return;
+		const at = heading;
+		save();
+		// (The keyboard closing under a sheet would scroll the page away.)
+		v.contentDOM.blur();
+		app.quickSheet = { kind: 'schedule', path, pos: toSource(source(), at) };
 	}
 
 	/** Write a formula in the maths sheet; edit the one at the cursor, if it's in one. */
@@ -379,6 +426,15 @@
 			case 'todo':
 				cycleTodo(v);
 				break;
+			case 'schedule':
+				schedule(v);
+				return;
+			case 'find':
+				find?.(v);
+				return;
+			case 'open':
+				if (link) follow(link.target);
+				return;
 			case 'bold':
 				run(f.toggleMark('*'));
 				break;
@@ -464,10 +520,16 @@
 </script>
 
 {#if !ready}
-	<pre class="fallback" aria-hidden="true">{app.vault.file(path)?.source ?? ''}</pre>
+	<pre class="fallback" aria-hidden="true">{waiting()}</pre>
 {/if}
 <div class="editor" class:loading={!ready} bind:this={host}></div>
-<FormatBar {focused} {level} onaction={act} />
+<FormatBar
+	{focused}
+	{level}
+	underHeading={heading !== null}
+	link={link && linkLabel(link)}
+	onaction={act}
+/>
 {#if refPaste}
 	<div class="ref-paste" role="status">
 		<span>That's the source of <strong>{refPaste.title}</strong>.</span>

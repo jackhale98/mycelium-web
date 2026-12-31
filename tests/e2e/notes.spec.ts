@@ -133,6 +133,15 @@ test('refiling: the search box stays put as the results narrow', async ({ page }
 	await page.getByRole('button', { name: 'Refile…' }).click();
 	const search = page.getByRole('searchbox', { name: 'Find a heading or file' });
 	await expect(search).toBeVisible();
+	// Once the sheet has risen.
+	await search.evaluate((el) =>
+		Promise.all(
+			el
+				.closest('dialog')!
+				.getAnimations()
+				.map((a) => a.finished),
+		),
+	);
 	const before = (await search.boundingBox())!.y;
 	await search.fill('2026-10-1');
 	await expect(
@@ -248,6 +257,8 @@ test('month view: days with their items, pick a day, drag to reschedule', async 
 		await handle.click();
 		await expect(handle).toHaveAttribute('aria-expanded', 'true');
 		const cdp = await page.context().newCDPSession(page);
+		// (Once it's all the way up.)
+		await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
 		const l = (await drawer.locator('.dlist').boundingBox())!;
 		const x = l.x + l.width / 2;
 		const y = l.y + 40;
@@ -482,20 +493,22 @@ test('phones: swipe a task right to complete it (with undo), left for quick acti
 	box = (await row.boundingBox())!;
 	await swipe(page, box.y + 20, box.x + box.width - 40, box.x + 60);
 	const tray = row.locator('.tray');
-	await expect(tray.getByRole('button')).toHaveText(['Schedule', 'State', 'More']);
+	await expect(tray.getByRole('button')).toHaveText(['Schedule', 'Note', 'More']);
 	await tray.getByRole('button', { name: 'Schedule' }).click();
 	const sheet = page.getByRole('dialog', { name: 'Schedule' });
 	await sheet.getByRole('button', { name: /^Tomorrow/ }).click();
 	await expect(
 		page.getByRole('status').filter({ hasText: 'Tomorrow: Write the self-hosting guide' }),
 	).toBeVisible();
-	// State: straight to another keyword.
+	// Note: its sheet, ready to type in.
 	await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
 	box = (await row.boundingBox())!;
 	await swipe(page, box.y + 20, box.x + box.width - 40, box.x + 60);
-	await tray.getByRole('button', { name: 'State' }).click();
-	await page.getByRole('dialog', { name: 'State' }).getByRole('button', { name: 'NEXT' }).click();
-	await expect(row.getByRole('button', { name: /NEXT/ }).first()).toBeVisible();
+	await tray.getByRole('button', { name: 'Note' }).click();
+	await expect(page.getByRole('textbox', { name: 'Notes' })).toBeFocused();
+	await page.keyboard.type('Ask Sam first.');
+	await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
+	await expect(row.getByLabel('Has notes')).toBeVisible();
 	await page.goto(page.url().replace(/#.*/, '#/changes'));
 	await expect(page.locator('main')).toContainText(/SCHEDULED: <\d{4}-\d\d-\d\d \w{3}>/);
 });
@@ -507,6 +520,8 @@ test('phones: swipe a task heading in a note; the tray is the one chosen in Sett
 	test.skip(!isMobile, 'swipes are for touch screens');
 	await open(page, 'app#/settings/tasks');
 	await page.getByLabel('First button').selectOption('clock');
+	await expect(page.locator('.swipe-preview')).toHaveText(/Clock in\s*Note\s*More/);
+	await page.getByLabel('Second button').selectOption('state');
 	await expect(page.locator('.swipe-preview')).toHaveText(/Clock in\s*State\s*More/);
 	await page.goto(page.url().replace(/#.*/, '#/node/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c12'));
 	const heading = page.locator('.swipe', { hasText: 'Write the self-hosting guide' });
@@ -517,6 +532,10 @@ test('phones: swipe a task heading in a note; the tray is the one chosen in Sett
 	await swipe(page, box.y + 14, box.x + box.width - 40, box.x + 60);
 	const tray = heading.locator('.tray');
 	await expect(tray.getByRole('button')).toHaveText(['Clock in', 'State', 'More']);
+	await tray.getByRole('button', { name: 'State' }).click();
+	await page.getByRole('dialog', { name: 'State' }).getByRole('button', { name: 'NEXT' }).click();
+	await expect(heading.getByRole('button', { name: /NEXT/ }).first()).toBeVisible();
+	await swipe(page, box.y + 14, box.x + box.width - 40, box.x + 60);
 	await tray.getByRole('button', { name: 'More' }).click();
 	await expect(page.getByRole('dialog').getByLabel('Heading', { exact: true })).toHaveValue(
 		'Write the self-hosting guide',

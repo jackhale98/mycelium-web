@@ -14,6 +14,7 @@ import {
 	timedStamp,
 	weekAgenda,
 	weekStart,
+	withAppointments,
 } from './agenda';
 import { dayPlan } from './planner';
 
@@ -317,5 +318,46 @@ describe('one long file', () => {
 		run(100);
 		// Took over 15 seconds when each task split the whole file again.
 		expect(run(3000)).toBeLessThan(2000);
+	});
+});
+
+describe('withAppointments (dates in the text, not SCHEDULED or DEADLINE)', () => {
+	const today = '2026-12-31';
+	const v = Vault.fromSources(
+		{
+			'day.org': [
+				'* TODO Review',
+				'SCHEDULED: <2026-12-31 Thu 11:00>',
+				'* Reading group',
+				'<2026-12-31 Thu 09:30-10:30>',
+				'* TODO Trip',
+				'<2027-01-02 Sat>--<2027-01-04 Mon>',
+				'* TODO Someday',
+				'* Far off',
+				'<2027-03-01 Mon>',
+				'* Both',
+				'SCHEDULED: <2026-12-31 Thu>',
+				'<2026-12-31 Thu 08:00>',
+				'',
+			].join('\n'),
+		},
+		DEFAULT_KEYWORD_CONFIG,
+	);
+	const plain = groupAgenda(v, today);
+	const groups = withAppointments(v, plain, today);
+	const titles = (g: { title: string }[]) => g.map((i) => i.title);
+
+	it('puts them on their day, in time order, once', () => {
+		expect(titles(groups.today)).toEqual(['Reading group', 'Review', 'Both']);
+		expect(titles(groups.upcoming)).toEqual(['Trip']);
+	});
+	it('takes them out of where they were for want of a date', () => {
+		expect(titles(plain.unscheduled)).toContain('Trip');
+		expect(titles(groups.unscheduled)).toEqual(['Someday']);
+	});
+	it('leaves out what the filter does, and what’s past the horizon', () => {
+		const kept = withAppointments(v, plain, today, 7, (i) => i.title !== 'Reading group');
+		expect(titles(kept.today)).toEqual(['Review', 'Both']);
+		expect(titles([...groups.today, ...groups.upcoming, ...groups.later])).not.toContain('Far off');
 	});
 });

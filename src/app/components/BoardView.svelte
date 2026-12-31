@@ -42,6 +42,9 @@
 		}
 	}
 
+	/** Native dragging doesn't start from a touch. */
+	const touch = matchMedia('(pointer: coarse)').matches;
+
 	const OTHER = '';
 	/** Done columns show the most recently closed few. */
 	const DONE_LIMIT = 12;
@@ -142,7 +145,11 @@
 				<option value="file">By note</option>
 			</select>
 		</label>
-		<span class="hint">Drag a card, or use its menu, to change its state.</span>
+		<span class="hint"
+			>{touch
+				? 'Swipe sideways for more states.'
+				: 'Drag a card, or use its menu, to change its state.'}</span
+		>
 	</div>
 
 	<div class="scroller">
@@ -197,7 +204,7 @@
 								}}
 							>
 								<a class="title" href={cardHref(card)}
-									>{#if card.priority}<span class="prio">#{card.priority}</span>{/if}{plain(
+									>{#if card.priority}<span class="prio">[#{card.priority}]</span>{/if}{plain(
 										card.title,
 									)}</a
 								>
@@ -231,9 +238,9 @@
 										class="edit"
 										aria-haspopup="dialog"
 										aria-label={`Edit “${plain(card.title)}”`}
-										title="Edit heading"
+										title="Edit it, or add notes"
 										onclick={() => (app.headingSheet = { path: card.file, pos: card.pos })}
-										><Icon name="settings" size={15} /></button
+										><Icon name="edit" size={16} /></button
 									>
 								</div>
 							</li>

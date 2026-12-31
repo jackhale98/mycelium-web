@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { foldSpan, outline, startupVisibility } from '..';
+import { drawerSpans, foldSpan, hidesDrawers, outline, startupVisibility, tablesIn } from '..';
 
 const SRC = [
 	'#+title: Plan', // 0
@@ -46,5 +46,39 @@ describe('outline', () => {
 		expect(startupVisibility('#+startup: content\n')).toBe('contents');
 		expect(startupVisibility('#+STARTUP: showall\n')).toBe('all');
 		expect(startupVisibility('#+title: x\n')).toBeNull();
+	});
+});
+
+describe('drawers', () => {
+	const hide = (source: string) => {
+		let out = source;
+		for (const s of drawerSpans(source).reverse())
+			out = `${out.slice(0, s.from)}…${out.slice(s.to)}`;
+		return out;
+	};
+	it('hides what is in them, not text that only looks like one', () => {
+		expect(
+			hide(
+				':PROPERTIES:\n:ID: a\n:END:\n* A\n:LOGBOOK:\nCLOCK: x\n:END:\nText\n:NOTE:\nnever closed\n* B\n',
+			),
+		).toBe(':PROPERTIES:…\n* A\n:LOGBOOK:…\nText\n:NOTE:\nnever closed\n* B\n');
+		const example = '#+begin_example\n:PROPERTIES:\n:END:\n#+end_example\n';
+		expect(hide(example)).toBe(example);
+		expect(hide(':LOGBOOK:\r\nx\r\n:END:\r\nText\r\n')).toBe(':LOGBOOK:…\r\nText\r\n');
+	});
+	it('opens them when #+STARTUP says so', () => {
+		expect(hidesDrawers('* A\n')).toBe(true);
+		expect(hidesDrawers('#+STARTUP: overview nohidedrawers\n')).toBe(false);
+	});
+});
+
+describe('tables in a file', () => {
+	it('finds each one, but not in code', () => {
+		const source =
+			'a\n| x | y |\n|---+---|\n| 1 | 2 |\nb\n#+begin_src org\n| no |\n#+end_src\n  | z |';
+		expect(tablesIn(source).map((t) => source.slice(t.from, t.to))).toEqual([
+			'| x | y |\n|---+---|\n| 1 | 2 |',
+			'  | z |',
+		]);
 	});
 });

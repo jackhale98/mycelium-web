@@ -12,7 +12,6 @@
 	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
-	let returnFocus: HTMLElement | null = null;
 	let title = $state('');
 	let updateLinks = $state(true);
 	let newAlias = $state('');
@@ -42,7 +41,6 @@
 	$effect(() => {
 		if (!dialog) return;
 		if (target && !dialog.open) {
-			returnFocus = document.activeElement as HTMLElement | null;
 			title = node?.title ?? '';
 			notice = null;
 			dialog.showModal();
@@ -109,7 +107,6 @@
 	use:fitKeyboard
 	onclose={() => {
 		close();
-		returnFocus?.focus();
 	}}
 >
 	{#if node}

@@ -3,11 +3,24 @@
 	import DateChip from '../org/DateChip.svelte';
 	import HabitGraph from '../org/HabitGraph.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
-	import { agendaStamp, timedStamp } from '../agenda';
+	import {
+		agendaStamp,
+		appointmentOn,
+		timedStamp,
+		type AgendaStamp,
+		type AppointmentDay,
+	} from '../agenda';
 	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
-	import { habitGraph, parseHabit } from '$lib/org';
-	import { relativeDay, shortDate } from '../util';
+	import {
+		addDays,
+		checklistOf,
+		habitGraph,
+		parseHabit,
+		timestampDates,
+		type OrgTimestamp,
+	} from '$lib/org';
+	import { keywordTone, shortDate } from '../util';
 	import Icon from './Icon.svelte';
 	import { swipeFor } from '../swipe';
 	import SwipeRow from './SwipeRow.svelte';
@@ -34,16 +47,83 @@
 	/** org-agenda-time-grid's default times: 08:00 to 20:00, every two hours. */
 	const GRID_TIMES = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'];
 
-	/** The time an item has today (a SCHEDULED or DEADLINE stamp with a time). */
-	const timeToday = (item: AgendaItem) => timedStamp(item, today)?.time ?? null;
-	const timeLabel = (item: AgendaItem) => {
-		const ts = timedStamp(item, today);
-		return ts?.time ? (ts.endTime ? `${ts.time}–${ts.endTime}` : ts.time) : null;
-	};
+	/** An item's appointment (a time in its text) on the day shown, or in the week after today. */
+	const appointment = (item: AgendaItem) =>
+		appointmentOn(app.vault, item, date, date === today ? addDays(today, 7) : date, today);
+	/** The time an item has today: a SCHEDULED or DEADLINE stamp's, or an appointment's. */
+	const timeToday = (item: AgendaItem) =>
+		timedStamp(item, today)?.time ??
+		appointmentOn(app.vault, item, today, today, today)?.time ??
+		null;
+	/** The appointment to show: when it's what puts the item here (no date of its own does). */
+	function shownAppointment(item: AgendaItem, stamp: AgendaStamp | null) {
+		if (stamp && (stamp.ts.date <= date || timestampDates(stamp.ts, date, date).length))
+			return null;
+		return appointment(item);
+	}
+	/**
+	 * A later repeat of a task whose turn comes first: marking it done would
+	 * tick off that earlier one, so there's no circle to tap here.
+	 */
+	const repeatAhead = (stamp: AgendaStamp | null) =>
+		!!stamp?.ts.repeater && date > today && stamp.ts.date !== date;
+
+	const range = (t: { time: string | null; endTime: string | null }) =>
+		t.time ? (t.endTime ? `${t.time}–${t.endTime}` : t.time) : null;
+
+	/** Whether a date falls on the day shown (a repeat does too). */
+	const isOn = (ts: OrgTimestamp) =>
+		ts.date === date || (date > today && timestampDates(ts, date, date).length > 0);
+
+	/**
+	 * Why it's here, as org's agenda puts it: the time on the day shown, then
+	 * `Scheduled`, `Deadline`, `Sched. 2x`, `In 3 d.` or `2 d. ago`. A task
+	 * scheduled for a day to come (org has no list of those) has its date.
+	 */
+	function when({ kind, ts }: AgendaStamp): string {
+		const due = kind === 'DEADLINE';
+		const time = range(ts);
+		if (isOn(ts)) {
+			if (due) return time ? `${time} Deadline` : 'Deadline';
+			return time ?? 'Scheduled';
+		}
+		const days = Math.round((Date.parse(ts.date) - Date.parse(today)) / 86_400_000);
+		if (days < 0) return due ? `${-days} d. ago` : `Sched. ${-days}x`;
+		if (due) return `In ${days} d.`;
+		return [days === 1 ? 'Tomorrow' : shortDate(ts.date), time].filter(Boolean).join(' ');
+	}
+	/** org's `Scheduled:` after a time. */
+	const noteOf = ({ kind, ts }: AgendaStamp) =>
+		kind === 'SCHEDULED' && ts.time && isOn(ts) ? 'Scheduled' : undefined;
+	/** The same for an appointment, which org's agenda shows with its time alone. */
+	function whenAt(appt: AppointmentDay): string {
+		const day =
+			appt.date === date
+				? null
+				: appt.date === addDays(today, 1)
+					? 'Tomorrow'
+					: shortDate(appt.date);
+		return [day, range(appt)].filter(Boolean).join(' ');
+	}
+	/**
+	 * org's category. A file without one of its own goes by its name, which for
+	 * org-roam's is a timestamp and a slug: its title says the same readably.
+	 */
+	const categoryOf = (item: AgendaItem) =>
+		item.category ===
+		item.file
+			.split('/')
+			.pop()!
+			.replace(/\.org$/, '')
+			? (app.vault.fileNode(item.file)?.title ?? item.category)
+			: item.category;
+	/** Its tags, without the ones every heading of its file has. */
+	const tagsOf = (item: AgendaItem) =>
+		item.tags.filter((t) => item.id || !item.node?.tags.includes(t));
 
 	type Row =
 		| { kind: 'grid' | 'now'; time: string; key: string }
-		| { kind: 'item'; item: AgendaItem; time: string | null; key: string };
+		| { kind: 'item'; item: AgendaItem; key: string };
 
 	let clock = $state(localNow().time);
 	$effect(() => {
@@ -60,7 +140,6 @@
 		const plain = (item: AgendaItem): Row => ({
 			kind: 'item',
 			item,
-			time: grid ? timeToday(item) && timeLabel(item) : null,
 			key: `${item.file}:${item.pos}`,
 		});
 		if (!grid) return items.map(plain);
@@ -87,6 +166,12 @@
 	}
 
 	const keywordsFor = (file: string) => app.vault.file(file)?.index.keywords ?? app.vault.keywords;
+
+	/** Whether anything's written under it, and how far its checklist is. */
+	function notesOf(item: AgendaItem) {
+		const text = app.entryText(item.file, item.pos);
+		return text ? { checklist: checklistOf(text) } : null;
+	}
 
 	const edit = (item: AgendaItem) => (app.headingSheet = { path: item.file, pos: item.pos });
 
@@ -121,18 +206,21 @@
 	}
 </script>
 
-{#snippet itemRow(item: AgendaItem, time: string | null)}
+{#snippet itemRow(item: AgendaItem)}
 	{@const stamp = agendaStamp(item, today, date)}
 	{@const due = stamp?.ts}
-	{@const overdue = !!due && due.date < today && !app.vault.isDone(item.todo, item.file)}
+	{@const done = app.vault.isDone(item.todo, item.file)}
+	{@const overdue = !!due && due.date < today && !done}
 	{@const swipe = swipeFor(item.file, item.pos, item.todo)}
+	{@const notes = notesOf(item)}
+	{@const appt = shownAppointment(item, stamp)}
 	<li class="row">
 		<SwipeRow main={swipe.main} actions={swipe.actions}>
 			<!-- A long press is a touch shortcut for the row's Edit button. -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
 				class="item"
-				class:done={app.vault.isDone(item.todo, item.file)}
+				class:done
 				onpointerdown={(e) => startPress(e, item)}
 				onpointerup={endPress}
 				onpointercancel={endPress}
@@ -146,63 +234,102 @@
 					}
 				}}
 			>
-				<div class="kw-col">
-					{#if item.todo}
-						<TodoChip
-							keyword={item.todo}
-							config={keywordsFor(item.file)}
-							onchange={(next) => app.setTodo(item.file, item.pos, next)}
-						/>
-					{/if}
-				</div>
+				{#if item.todo && !repeatAhead(stamp)}
+					<button
+						type="button"
+						class={`tick ${keywordTone(item.todo, keywordsFor(item.file), app.keywordTones)}`}
+						role="checkbox"
+						aria-checked={done}
+						aria-label={`Complete “${item.title}”`}
+						title={done ? 'Reopen' : 'Mark it done'}
+						onclick={() =>
+							done ? app.reopenTask(item.file, item.pos) : app.completeTask(item.file, item.pos)}
+						><span class="ring"><Icon name="check" size={13} /></span></button
+					>
+				{:else}
+					<span class="tick plain" aria-hidden="true"
+						><Icon name={item.todo ? 'repeat' : 'calendar'} size={16} /></span
+					>
+				{/if}
+				<!-- In org's order: TODO [#A] the heading. -->
 				<div class="main">
-					{#if time}<span class="at">{time}</span>{/if}
+					{#if item.todo}
+						<span class="state"
+							><TodoChip
+								keyword={item.todo}
+								config={keywordsFor(item.file)}
+								onchange={(next) => app.setTodo(item.file, item.pos, next)}
+							/></span
+						>
+					{/if}
+					{#if item.priority}<span class="prio {item.priority.toLowerCase()}"
+							>[#{item.priority}]</span
+						>{/if}
 					<a
 						class="title"
 						href={item.id
 							? href.node(item.id)
 							: item.node?.id
 								? href.node(item.node.id, lineAt(item))
-								: href.file(item.file, lineAt(item))}
+								: href.file(item.file, lineAt(item))}>{item.title}</a
 					>
-						{#if item.priority}<span class="prio">{item.priority}</span>{/if}{item.title}
-					</a>
-					<span class="where">
-						{item.olp.length
-							? item.olp.join(' › ')
-							: (app.vault.fileNode(item.file)?.title ?? item.file)}
-						{#each item.tags.filter((t) => item.id || !item.node?.tags.includes(t)) as tag (tag)}<span
-								class="tag">#{tag}</span
-							>{/each}
-					</span>
-					{#if habitCells(item)}
-						{@const cells = habitCells(item)!}
-						<button
-							type="button"
-							class="habit"
-							aria-haspopup="dialog"
-							aria-label={`Habit: done ${cells.filter((c) => c.done).length} of the last ${cells.length} days. Details`}
-							onclick={() => (app.habitSheet = { path: item.file, pos: item.pos })}
-							><HabitGraph {cells} {today} /></button
+					{#if notes}
+						<span
+							class="has-notes"
+							class:complete={notes.checklist && notes.checklist.done === notes.checklist.total}
+							>{#if notes.checklist}<Icon name="checkSquare" size={13} /><span class="sr-only"
+									>Checklist:
+								</span>{notes.checklist.done}/{notes.checklist.total}{:else}<Icon
+									name="notes"
+									size={13}
+									label="Has notes"
+								/>{/if}</span
 						>
 					{/if}
 				</div>
-				<div class="end">
-					{#if stamp && due}
-						<DateChip
-							path={item.file}
-							offset={item.pos}
-							kind={stamp.kind}
-							ts={due}
-							compact
-							{overdue}
-							label={`${relativeDay(due.date, today)}${due.time ? ` · ${due.time}` : ''}`}
-						/>
+				<div class="meta">
+					<span class="when">
+						{#if appt}
+							{#if whenAt(appt)}<span class="appt">{whenAt(appt)}</span>{/if}
+						{:else if stamp && due}
+							<DateChip
+								path={item.file}
+								offset={item.pos}
+								kind={stamp.kind}
+								ts={due}
+								compact
+								{overdue}
+								label={when(stamp)}
+								note={noteOf(stamp)}
+							/>
+						{/if}
+					</span>
+					<!-- org's category; the headings it's under show on hover, as org echoes them. -->
+					<span class="category" title={[categoryOf(item), ...item.olp].join(' › ')}
+						><span class="cat">{categoryOf(item)}</span>{#if item.olp.length}<span class="olp"
+								>› {item.olp.join(' › ')}</span
+							>{/if}</span
+					>
+					{#if tagsOf(item).length}
+						<span class="tags">:{tagsOf(item).join(':')}:</span>
 					{/if}
+				</div>
+				{#if habitCells(item)}
+					{@const cells = habitCells(item)!}
+					<button
+						type="button"
+						class="habit"
+						aria-haspopup="dialog"
+						aria-label={`Habit: done ${cells.filter((c) => c.done).length} of the last ${cells.length} days. Details`}
+						onclick={() => (app.habitSheet = { path: item.file, pos: item.pos })}
+						><HabitGraph {cells} {today} /></button
+					>
+				{/if}
+				<div class="end">
 					{#if onTop}
 						<button
 							type="button"
-							class="more"
+							class="more top"
 							aria-label={`Only items under the top heading of “${item.title}”`}
 							title="Only items under this top-level heading"
 							onclick={() => onTop(item)}><Icon name="flag" size={14} /></button
@@ -213,8 +340,8 @@
 						class="more"
 						aria-haspopup="dialog"
 						aria-label={`Edit “${item.title}”`}
-						title={`${shortDate(due?.date ?? today)} — edit heading`}
-						onclick={() => edit(item)}><Icon name="settings" size={15} /></button
+						title={`${shortDate(due?.date ?? today)} — edit it, or add notes`}
+						onclick={() => edit(item)}><Icon name="edit" size={16} /></button
 					>
 				</div>
 			</div>
@@ -236,20 +363,13 @@
 					<span class="gt">{row.time}</span><span class="tag">now</span><span class="rule"></span>
 				</li>
 			{:else if row.kind === 'item'}
-				{@render itemRow(row.item, row.time)}
+				{@render itemRow(row.item)}
 			{/if}
 		{/each}
 	</ul>
 {/if}
 
 <style>
-	.at {
-		margin-right: 0.4rem;
-		color: var(--accent);
-		font-size: 0.82rem;
-		font-variant-numeric: tabular-nums;
-		font-weight: 650;
-	}
 	.grid-line,
 	.now-line {
 		display: flex;
@@ -273,8 +393,6 @@
 		flex: none;
 		color: var(--todo);
 		font-size: 0.72rem;
-		letter-spacing: 0.04em;
-		text-transform: uppercase;
 	}
 	.now-line .rule {
 		flex: 1;
@@ -282,6 +400,7 @@
 	}
 	/* The habit's graph: its own line under the title, the whole row a button. */
 	.habit {
+		grid-area: habit;
 		display: flex;
 		width: 100%;
 		margin: 0.4rem 0 0.1rem;
@@ -310,71 +429,233 @@
 	}
 	.item {
 		display: grid;
-		grid-template-columns: 4.25rem minmax(0, 1fr) auto;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.65rem 0.25rem;
+		grid-template-columns: 2.4rem minmax(0, 1fr) auto;
+		grid-template-areas:
+			'tick main end'
+			'tick meta end'
+			'tick habit habit';
+		align-items: start;
+		gap: 0.15rem 0;
+		padding: 0.6rem 0;
 		border-bottom: 1px solid var(--border);
 	}
 	.row:last-child .item {
 		border-bottom: 0;
 	}
-	.kw-col {
-		font-size: 1.15rem;
-		line-height: 1;
+	/* The circle marks it done, in the colour of its state. */
+	.tick {
+		grid-area: tick;
+		display: grid;
+		place-items: center;
+		width: 2.5rem;
+		height: 2.5rem;
+		margin: -0.5rem 0 -0.5rem -0.6rem;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: none;
+		color: var(--text-muted);
+		cursor: pointer;
 	}
-	.kw-col :global(.kw) {
-		vertical-align: 0;
+	.tick.plain {
+		color: var(--text-faint);
+		cursor: default;
+	}
+	.tick.todo {
+		color: var(--todo);
+	}
+	.tick.next {
+		color: var(--next);
+	}
+	.tick.wait {
+		color: var(--wait);
+	}
+	.tick.done {
+		color: var(--done);
+	}
+	.ring {
+		display: grid;
+		place-items: center;
+		width: 1.2rem;
+		height: 1.2rem;
+		border: 1.5px solid currentColor;
+		border-radius: 50%;
+		transition: background-color 0.15s var(--ease);
+	}
+	.ring :global(svg) {
+		opacity: 0;
+		stroke-width: 2.75;
+		transition: opacity 0.15s var(--ease);
+	}
+	.tick:hover .ring {
+		background: color-mix(in oklab, currentColor 14%, transparent);
+	}
+	.tick:hover .ring :global(svg) {
+		opacity: 0.8;
+	}
+	.tick[aria-checked='true'] .ring {
+		border-color: var(--done);
+		background: var(--done);
+		color: var(--surface);
+	}
+	.tick[aria-checked='true'] .ring :global(svg) {
+		opacity: 1;
 	}
 	.main {
-		display: flex;
-		flex-direction: column;
+		grid-area: main;
 		min-width: 0;
+		font-size: 0.95rem;
+		line-height: 1.45;
+		overflow-wrap: anywhere;
+	}
+	/* The keyword as org shows it: bold and coloured, in line with the heading. */
+	.state {
+		margin-right: 0.2em;
+		font-size: 1.22em;
+		line-height: 1;
+	}
+	.state :global(.kw) {
+		height: auto;
+		padding: 0;
+		background: none;
+		letter-spacing: 0.03em;
+		vertical-align: 0.03em;
+	}
+	.prio {
+		margin-right: 0.2em;
+		color: var(--text-muted);
+		font-size: 0.86em;
+		font-weight: 650;
+	}
+	.prio.a {
+		color: var(--danger);
 	}
 	.title {
-		overflow: hidden;
 		color: var(--text);
 		font-weight: 550;
-		font-size: 0.92rem;
 		text-decoration: none;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.title:hover {
 		color: var(--accent);
 	}
 	.done .title {
 		color: var(--text-muted);
-		text-decoration: line-through;
+		font-weight: 500;
 	}
-	.prio {
-		display: inline-grid;
-		place-items: center;
-		width: 1.15rem;
-		height: 1.15rem;
-		margin-right: 0.4rem;
-		border: 1.5px solid var(--border-strong);
-		border-radius: 50%;
+	.has-notes {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		margin-left: 0.35rem;
 		color: var(--text-muted);
-		font-size: 0.6rem;
-		font-weight: 700;
-		vertical-align: 0.08rem;
-	}
-	.where {
-		display: flex;
-		gap: 0.45rem;
-		overflow: hidden;
-		color: var(--text-faint);
 		font-size: 0.76rem;
+		font-variant-numeric: tabular-nums;
+		font-weight: 600;
+		vertical-align: -0.08em;
+	}
+	.has-notes.complete {
+		color: var(--done);
+	}
+	.meta {
+		grid-area: meta;
+		display: flex;
+		align-items: baseline;
+		gap: 0.75rem;
+		min-width: 0;
+		color: var(--text-muted);
+		font-size: 0.8rem;
+		line-height: 1.35rem;
 		white-space: nowrap;
 	}
-	.tag {
-		color: var(--text-faint);
+	.when {
+		flex: none;
+	}
+	.when:not(:has(> *)) {
+		display: none;
+	}
+	.appt {
+		color: var(--text-2);
+		font-variant-numeric: tabular-nums;
+		font-weight: 550;
+	}
+	/* The headings it's under show when there's room for them, whole. */
+	.category {
+		display: flex;
+		flex: 1 1 0;
+		flex-wrap: wrap;
+		gap: 0 0.3em;
+		min-width: 3rem;
+		height: 1.35rem;
+		overflow: hidden;
+	}
+	.cat {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.tags {
+		flex: 0 1 auto;
+		max-width: 55%;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.end {
+		grid-area: end;
 		display: flex;
 		align-items: center;
 		gap: 0.15rem;
+		margin-block: -0.2rem;
+	}
+	/* Room for org's own line: category, when, the heading, its tags at the right. */
+	@container (min-width: 46rem) {
+		.item {
+			grid-template-columns: 2.4rem 5.5rem 11.5rem minmax(0, 1fr) fit-content(14rem) auto;
+			grid-template-areas:
+				'tick category when main tags end'
+				'. . . habit habit habit';
+			align-items: baseline;
+			gap: 0 0.5rem;
+			padding: 0.45rem 0;
+		}
+		.tick,
+		.end {
+			align-self: start;
+		}
+		.meta {
+			display: contents;
+		}
+		.category {
+			grid-area: category;
+		}
+		.when,
+		.when:not(:has(> *)) {
+			display: block;
+			grid-area: when;
+		}
+		.tags {
+			grid-area: tags;
+			max-width: none;
+		}
+		.category,
+		.when,
+		.tags {
+			color: var(--text-muted);
+			font-size: 0.82rem;
+			white-space: nowrap;
+		}
+		.olp {
+			display: none;
+		}
+		/* The hours in the same column as the times. */
+		.grid-line,
+		.now-line {
+			padding-left: 8.9rem;
+		}
+	}
+	@container (max-width: 45.99rem) {
+		.when :global(.note) {
+			display: none;
+		}
 	}
 	.more {
 		display: grid;
@@ -386,10 +667,16 @@
 		background: none;
 		color: var(--text-faint);
 	}
-	/* Touch screens: swiping a row does what these do (More opens the sheet),
-	   so they stay only for screen readers and keyboards, out of sight. */
+	/* Touch screens: the filter by heading stays for screen readers and
+	   keyboards; the pencil is there to tap (a swipe or a long press opens the
+	   same sheet). */
 	@media (pointer: coarse) {
-		.more:not(:focus-visible) {
+		.more {
+			width: 2.75rem;
+			height: 2.75rem;
+			margin: -0.35rem -0.4rem -0.35rem 0;
+		}
+		.more.top:not(:focus-visible) {
 			position: absolute;
 			width: 1px;
 			height: 1px;
@@ -397,19 +684,25 @@
 			clip-path: inset(50%);
 			white-space: nowrap;
 		}
+		/* The state chip's tap area, past its edges. */
+		.state :global(button.kw) {
+			position: relative;
+		}
+		.state :global(button.kw)::after {
+			position: absolute;
+			inset: -0.6rem -0.2rem;
+			content: '';
+		}
 	}
 	.more:hover,
 	.more:focus-visible {
 		background: var(--surface-2);
 		color: var(--accent);
 	}
+	/* A phone, or a side panel: each task has its time, so the empty hours go. */
 	@container (max-width: 35rem) {
-		.item {
-			grid-template-columns: auto minmax(0, 1fr);
-		}
-		.end {
-			grid-column: 2;
-			justify-self: start;
+		.grid-line {
+			display: none;
 		}
 	}
 </style>

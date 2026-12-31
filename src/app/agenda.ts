@@ -156,6 +156,108 @@ export function appointmentsOf(path: string, source: string): Map<number, Appoin
 	return found;
 }
 
+/** A day an appointment falls on, with its time there (none on a range's later days). */
+export interface AppointmentDay {
+	date: string;
+	time: string | null;
+	endTime: string | null;
+}
+
+/** The days from `start` to `end` an entry's appointments fall on, as org's agenda places them. */
+function appointmentDays(
+	list: readonly Appointment[],
+	title: string,
+	start: string,
+	end: string,
+	today: string,
+): AppointmentDay[] {
+	const out: AppointmentDay[] = [];
+	for (const { timestamp: ts, until, float } of list) {
+		// A diary-float (every third Friday): each day it falls on, as org's agenda shows it.
+		if (float) {
+			const at = ts.time ? ts : headingTime(title);
+			for (const date of floatDates(float, start, end))
+				out.push({ date, time: at?.time ?? null, endTime: at?.endTime ?? null });
+			continue;
+		}
+		if (until) {
+			const from = ts.date > start ? ts.date : start;
+			for (let d = from; d <= end && d <= until; d = addDays(d, 1))
+				out.push({ date: d, time: d === ts.date ? ts.time : null, endTime: null });
+			continue;
+		}
+		for (const date of timestampDates(ts, start, end))
+			if (date >= today || date === ts.date) out.push({ date, time: ts.time, endTime: ts.endTime });
+	}
+	return out;
+}
+
+const dayKey = (d: AppointmentDay) => `${d.date} ${d.time?.padStart(5, '0') ?? '99:99'}`;
+
+/** The first of an item's appointments from `start` to `end`, or null. */
+export function appointmentOn(
+	vault: Vault,
+	item: Pick<AgendaItem, 'file' | 'pos' | 'title'>,
+	start: string,
+	end: string,
+	today: string,
+): AppointmentDay | null {
+	const file = vault.file(item.file);
+	const list = file && appointmentsOf(file.path, file.source).get(item.pos);
+	if (!list) return null;
+	const days = appointmentDays(list, item.title, start, end, today);
+	return days.sort((a, b) => dayKey(a).localeCompare(dayKey(b)))[0] ?? null;
+}
+
+/**
+ * The groups with the appointments of today and the next days in their place:
+ * headings with a time in their text rather than a SCHEDULED or DEADLINE.
+ */
+export function withAppointments(
+	vault: Vault,
+	groups: AgendaGroups,
+	today: string,
+	horizon = 7,
+	keep: (item: AgendaItem) => boolean = () => true,
+): AgendaGroups {
+	const key = (i: AgendaItem) => `${i.file}\u0000${i.pos}`;
+	const placed = new Set([...groups.overdue, ...groups.today, ...groups.upcoming].map(key));
+	const found = new Map<string, { item: AgendaItem; at: string }>();
+	const end = addDays(today, horizon);
+	for (const { date, items } of agendaDays(vault, today, end, today, keep))
+		for (const item of items) {
+			const k = key(item);
+			if (placed.has(k) || found.has(k)) continue;
+			const on = appointmentOn(vault, item, date, date, today);
+			if (on) found.set(k, { item, at: dayKey(on) });
+		}
+	if (!found.size) return groups;
+	const all = [...found.values()];
+	const at = (i: AgendaItem) => {
+		const own = found.get(key(i));
+		if (own) return own.at;
+		const ts = agendaStamp(i, today)?.ts;
+		return dayKey({ date: ts?.date ?? '', time: ts?.time ?? null, endTime: null });
+	};
+	const merge = (list: AgendaItem[], more: { item: AgendaItem }[]) =>
+		more.length
+			? [...list, ...more.map((m) => m.item)].sort((a, b) => at(a).localeCompare(at(b)))
+			: list;
+	return {
+		...groups,
+		today: merge(
+			groups.today,
+			all.filter((f) => f.at.startsWith(today)),
+		),
+		upcoming: merge(
+			groups.upcoming,
+			all.filter((f) => !f.at.startsWith(today)),
+		),
+		later: groups.later.filter((i) => !found.has(key(i))),
+		unscheduled: groups.unscheduled.filter((i) => !found.has(key(i))),
+	};
+}
+
 /**
  * org's agenda over a run of days (`start` to `end`): each day's open items
  * scheduled or due then (repeating ones on every day they recur, from today
@@ -217,22 +319,8 @@ export function agendaDays(
 				node: (h.ownerId && vault.nodes.get(h.ownerId)) || null,
 			};
 			if (!keep(item) || vault.isDone(item.todo, item.file)) continue;
-			for (const { timestamp: ts, until, float } of list) {
-				// A diary-float (every third Friday): each day it falls on, as org's agenda shows it.
-				if (float) {
-					const time = ts.time ?? headingTime(item.title)?.time ?? null;
-					for (const date of floatDates(float, start, end)) place(item, date, time);
-					continue;
-				}
-				if (until) {
-					const from = ts.date > start ? ts.date : start;
-					for (let d = from; d <= end && d <= until; d = addDays(d, 1))
-						place(item, d, d === ts.date ? ts.time : null);
-					continue;
-				}
-				for (const date of timestampDates(ts, start, end))
-					if (date >= today || date === ts.date) place(item, date, ts.time);
-			}
+			for (const { date, time } of appointmentDays(list, item.title, start, end, today))
+				place(item, date, time);
 		}
 	}
 	return days.map((d) => ({

@@ -2,6 +2,7 @@ import { EditorSelection, EditorState, type StateCommand } from '@codemirror/sta
 import { describe, expect, it } from 'vitest';
 import {
 	cycleHeading,
+	headingAbove,
 	insertLink,
 	setHeadingLevel,
 	toggleList,
@@ -88,5 +89,24 @@ describe('links', () => {
 	it('opens a link at the cursor or around the selection', () => {
 		expect(exec(insertLink, 'see |')).toBe('see [[|]]');
 		expect(exec(insertLink, 'see {notes}')).toBe('see [[notes]]|');
+	});
+});
+
+describe('headingAbove', () => {
+	const at = (text: string) =>
+		headingAbove(
+			EditorState.create({
+				doc: text.replace('|', ''),
+				selection: EditorSelection.cursor(text.indexOf('|')),
+			}),
+		);
+	it('is the heading the cursor is on or under', () => {
+		expect(at('* One\ntext\n** Tw|o\nmore')).toBe(11);
+		expect(at('* One\ntext\n** Two\nmore|')).toBe(11);
+		expect(at('* One\nte|xt\n** Two')).toBe(0);
+	});
+	it('is none before the first one; bold at a line’s start isn’t one', () => {
+		expect(at('intro|\n* One')).toBeNull();
+		expect(at('*bold* start\nte|xt')).toBeNull();
 	});
 });

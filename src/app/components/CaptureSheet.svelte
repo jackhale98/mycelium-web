@@ -14,13 +14,13 @@
 	import { router } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
 	import { todayDate } from '../today.svelte';
+	import { shortDate } from '../util';
 	import Icon from './Icon.svelte';
 	import QuickAddChips from './QuickAddChips.svelte';
 	import TabRefused from './TabRefused.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
 	let textArea: HTMLTextAreaElement | undefined = $state();
-	let returnFocus: HTMLElement | null = null;
 	/** What opened the sheet is told once it's captured. */
 	let saved: (() => void) | undefined;
 
@@ -28,6 +28,8 @@
 	let text = $state('');
 	let title = $state('');
 	let values = $state<Record<string, string>>({});
+	/** The day a task is for, unless its text names one. */
+	const date = $derived(app.captureSheet?.date);
 	/** Quick-add parts to keep as words (their chips' ×). */
 	let keep = $state<string[]>([]);
 
@@ -52,7 +54,9 @@
 
 	/** A template that reads the text as a quick add: what it understood. */
 	const quick = $derived(
-		template?.parse && template.type === 'entry' && text.trim() ? app.quickAdd(text, keep) : null,
+		template?.parse && template.type === 'entry' && text.trim()
+			? app.quickAdd(text, keep, date)
+			: null,
 	);
 	const preview = $derived.by(() => {
 		if (!template) return '';
@@ -91,7 +95,6 @@
 		if (!dialog) return;
 		const open = app.captureSheet;
 		if (open && !dialog.open) {
-			returnFocus = document.activeElement as HTMLElement | null;
 			text = open.text ?? '';
 			saved = open.saved;
 			title = '';
@@ -113,6 +116,7 @@
 			values: $state.snapshot(values),
 			title,
 			keep: [...keep],
+			date,
 			...(link ? { link } : {}),
 		});
 		if (!result) return;
@@ -137,13 +141,12 @@
 <dialog
 	use:sheetGestures
 	use:closeOnBackdrop={close}
-	use:fitKeyboard
+	use:fitKeyboard={{ typing: true }}
 	bind:this={dialog}
 	class="sheet"
 	aria-labelledby="cs-title"
 	onclose={() => {
 		app.captureSheet = null;
-		returnFocus?.focus?.();
 	}}
 	{onkeydown}
 >
@@ -167,7 +170,13 @@
 					>
 				{/each}
 			</div>
-			<p class="where"><Icon name="file" size={13} />To {describeTarget(template.target)}</p>
+			<p class="where">
+				<Icon name="file" size={13} />To {describeTarget(
+					template.target,
+				)}{#if date && template.parse && template.type === 'entry'}<span class="for"
+						><Icon name="calendar" size={13} />{shortDate(date)}</span
+					>{/if}
+			</p>
 
 			{#if isNode}
 				<label class="field"
@@ -220,12 +229,19 @@
 							: 'What do you want to capture?'}
 					enterkeyhint="enter"></textarea>
 			</label>
-			{#if quick}
-				<QuickAddChips
-					q={quick}
-					today={todayDate()}
-					onkeep={(words) => (keep = [...keep, words])}
-				/>
+			{#if template.parse && template.type === 'entry'}
+				<!-- Its row is always there, so the sheet stays put as chips come and go. -->
+				<div class="understood">
+					{#if quick?.parts.length}
+						<QuickAddChips
+							q={quick}
+							today={todayDate()}
+							onkeep={(words) => (keep = [...keep, words])}
+						/>
+					{:else}
+						<p>Dates, times, <code>#tags</code> and <code>!A</code> are read as you type.</p>
+					{/if}
+				</div>
 			{/if}
 
 			<details class="preview">
@@ -365,6 +381,28 @@
 		border-color: var(--accent);
 		outline: none;
 	}
+	.understood {
+		display: flex;
+		align-items: center;
+		min-height: 2.2rem;
+	}
+	.understood p {
+		margin: 0;
+		color: var(--text-muted);
+		font-size: 0.8rem;
+	}
+	.understood code {
+		font-family: var(--font-mono);
+		font-size: 0.95em;
+	}
+	.for {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		margin-left: 0.4rem;
+		color: var(--next);
+		font-weight: 600;
+	}
 	.preview summary {
 		color: var(--text-muted);
 		font-size: 0.8rem;
@@ -400,7 +438,6 @@
 			margin: auto 0 var(--kb, 0px);
 			border-width: 1px 0 0;
 			border-radius: 20px 20px 0 0;
-			animation: up 0.22s var(--ease);
 		}
 		.body {
 			padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
@@ -427,17 +464,28 @@
 		.templates button {
 			flex: none;
 		}
+		/* All of it fits above the keyboard on a small phone; the buttons always show. */
+		.body {
+			gap: 0.5rem;
+			padding-bottom: 0;
+		}
+		header {
+			height: 2rem;
+		}
 		textarea {
-			min-height: 4.5rem;
+			height: 4.5rem;
+			min-height: 0;
+			resize: none;
+		}
+		footer {
+			position: sticky;
+			bottom: 0;
+			margin: 0 -1rem;
+			padding: 0.5rem 1rem calc(0.6rem + env(safe-area-inset-bottom));
+			background: var(--surface);
 		}
 		footer .btn {
 			flex: 1;
-		}
-	}
-	@keyframes up {
-		from {
-			transform: translateY(40%);
-			opacity: 0.4;
 		}
 	}
 </style>

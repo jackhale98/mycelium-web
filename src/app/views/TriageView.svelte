@@ -154,7 +154,7 @@
 					{#if ownTags(current).length || current.scheduled || current.deadline}
 						<p class="meta">
 							{#if current.deadline}<span class="due"
-									><Icon name="alert" size={13} />Due {relativeDay(
+									><Icon name="alert" size={13} />Deadline {relativeDay(
 										current.deadline.date,
 										today,
 									)}</span

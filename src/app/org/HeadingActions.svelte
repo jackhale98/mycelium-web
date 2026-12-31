@@ -105,8 +105,12 @@
 		if (!added.length || app.setTags(path, offset, [...tags, ...added])) tagInput = '';
 	}
 
-	const inputValue = (ts: OrgTimestamp | null) =>
-		ts ? (ts.time ? `${ts.date}T${ts.time}` : ts.date) : '';
+	/** A new date keeps the time there was. */
+	const withTime = (date: string, ts: OrgTimestamp | null) =>
+		ts?.time ? `${date}T${ts.time}` : date;
+	/** Add, change or (emptied) take off the time of a date. */
+	const setTime = (kind: PlanningKind, ts: OrgTimestamp, time: string) =>
+		setDate(kind, time ? `${ts.date}T${time}` : ts.date);
 
 	const setDate = (kind: PlanningKind, value: string | null) =>
 		app.setPlanningDate(path, offset, kind, value);
@@ -237,14 +241,21 @@
 			<input
 				id={`${uid}-sched`}
 				class="input date"
-				type={scheduled?.time ? 'datetime-local' : 'date'}
-				value={inputValue(scheduled)}
+				type="date"
+				value={scheduled?.date ?? ''}
 				use:dateField={{
-					value: inputValue(scheduled),
-					commit: (value) => setDate('SCHEDULED', value),
+					value: scheduled?.date ?? '',
+					commit: (value) => setDate('SCHEDULED', withTime(value, scheduled)),
 				}}
 			/>
 			{#if scheduled}
+				<input
+					class="input time"
+					type="time"
+					aria-label="Scheduled time"
+					value={scheduled.time ?? ''}
+					onchange={(e) => setTime('SCHEDULED', scheduled, e.currentTarget.value)}
+				/>
 				<span class="raw">{scheduled.raw}</span>
 				<button
 					type="button"
@@ -262,14 +273,21 @@
 			<input
 				id={`${uid}-dead`}
 				class="input date"
-				type={deadline?.time ? 'datetime-local' : 'date'}
-				value={inputValue(deadline)}
+				type="date"
+				value={deadline?.date ?? ''}
 				use:dateField={{
-					value: inputValue(deadline),
-					commit: (value) => setDate('DEADLINE', value),
+					value: deadline?.date ?? '',
+					commit: (value) => setDate('DEADLINE', withTime(value, deadline)),
 				}}
 			/>
 			{#if deadline}
+				<input
+					class="input time"
+					type="time"
+					aria-label="Deadline time"
+					value={deadline.time ?? ''}
+					onchange={(e) => setTime('DEADLINE', deadline, e.currentTarget.value)}
+				/>
 				<span class="raw">{deadline.raw}</span>
 				<button
 					type="button"
@@ -603,6 +621,13 @@
 		height: 2rem;
 		font-size: 0.82rem;
 	}
+	.time {
+		width: auto;
+		min-width: 6.5rem;
+		height: 2rem;
+		padding-inline: 0.7rem;
+		font-size: 0.82rem;
+	}
 	.every {
 		color: var(--text-2);
 	}
@@ -618,7 +643,7 @@
 		font-size: 0.82rem;
 	}
 	.effort {
-		width: 7rem;
+		width: 9.5rem;
 		height: 2rem;
 		font-family: var(--font-mono);
 		font-size: 0.82rem;
@@ -664,7 +689,61 @@
 		gap: 0.4rem;
 		padding-top: 0.2rem;
 	}
+	/* Touch screens: room for a finger. */
+	@media (pointer: coarse) {
+		.seg button {
+			min-width: 2.75rem;
+			height: 2.4rem;
+			border-radius: 9px;
+			font-size: 0.78rem;
+		}
+		.tag,
+		.tag-input,
+		.date,
+		.time,
+		.num,
+		.unit,
+		.mode,
+		.effort {
+			height: 2.4rem;
+		}
+		.tag button,
+		.x {
+			width: 2.2rem;
+			height: 2.2rem;
+		}
+		.move .btn,
+		.clock .btn {
+			height: 2.4rem;
+		}
+	}
 	@media (max-width: 520px) {
+		.row {
+			grid-template-columns: 5rem minmax(0, 1fr);
+			gap: 0.5rem;
+		}
+		.label {
+			font-size: 0.68rem;
+		}
+		/* The date, its time and × share one row, under their label: beside it
+		   they'd be squeezed. */
+		.row:has(> .when > .date) {
+			grid-template-columns: minmax(0, 1fr);
+			gap: 0.3rem;
+		}
+		.when .date,
+		.when .time {
+			flex: 1 0 auto;
+			height: 2.75rem;
+			padding-inline: 0.85rem;
+		}
+		/* The date and time fields say it already. */
+		.when:has(> .date) .raw {
+			display: none;
+		}
+	}
+	/* Large text: labels go above. */
+	@media (max-width: 20em) {
 		.row {
 			grid-template-columns: minmax(0, 1fr);
 			gap: 0.3rem;

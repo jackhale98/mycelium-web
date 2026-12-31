@@ -13,7 +13,6 @@
 	import HabitGraph from './HabitGraph.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
-	let returnFocus: HTMLElement | null = null;
 
 	const target = $derived(app.habitSheet);
 	const today = $derived(todayDate());
@@ -45,7 +44,6 @@
 	$effect(() => {
 		if (!dialog) return;
 		if (target && !dialog.open) {
-			returnFocus = document.activeElement as HTMLElement | null;
 			dialog.showModal();
 		} else if (!target && dialog.open) dialog.close();
 	});
@@ -76,7 +74,6 @@
 	aria-labelledby="habit-title"
 	onclose={() => {
 		app.habitSheet = null;
-		returnFocus?.focus?.();
 	}}
 >
 	{#if target && h && habit && stats}
@@ -279,7 +276,6 @@
 			margin: auto 0 0;
 			border-width: 1px 0 0;
 			border-radius: 20px 20px 0 0;
-			animation: up 0.22s var(--ease);
 		}
 		.body {
 			padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
@@ -294,12 +290,6 @@
 		}
 		footer .btn {
 			flex: 1;
-		}
-	}
-	@keyframes up {
-		from {
-			transform: translateY(40%);
-			opacity: 0.4;
 		}
 	}
 </style>

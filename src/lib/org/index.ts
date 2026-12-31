@@ -10,6 +10,7 @@ export * from './properties';
 export * from './keywords';
 export * from './checkbox';
 export * from './log';
+export * from './entry';
 export * from './highlight';
 export * from './duration';
 export * from './match';

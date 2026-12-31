@@ -62,6 +62,7 @@
 
 	function capture() {
 		opened = true;
+		closeMenu();
 		lift = 0;
 		startY = null;
 		if (hold) clearTimeout(hold);
@@ -93,16 +94,35 @@
 			opened = false;
 			return;
 		}
+		closeMenu();
 		app.paletteOpen = true;
 	}
+
+	/** Its panel is above the bar: going to the page you're on closes it too. */
+	const closeMenu = () => (app.navOpen = false);
 </script>
 
 <nav class="bar" class:typing bind:offsetHeight={height} aria-label="Quick navigation">
-	<a href={href.home()} aria-current={route.name === 'home' ? 'page' : undefined}
-		><Icon name="home" size={20} /><span>Home</span></a
+	<button
+		type="button"
+		class:open={app.navOpen}
+		onclick={() => (app.navOpen = !app.navOpen)}
+		aria-expanded={app.navOpen}
+		aria-controls="app-sidebar"
+		><span class="menu-icon"
+			><Icon
+				name={app.navOpen ? 'close' : 'menu'}
+				size={20}
+			/>{#if app.unsynced > 0 && !app.navOpen}<span
+					class="badge"
+					aria-label={`${app.unsynced} unsynced`}
+				></span>{/if}</span
+		><span>Menu</span></button
 	>
-	<a href={href.daily(today)} aria-current={route.name === 'daily' ? 'page' : undefined}
-		><Icon name="calendar" size={20} /><span>Today</span></a
+	<a
+		href={href.home()}
+		aria-current={route.name === 'home' ? 'page' : undefined}
+		onclick={closeMenu}><Icon name="home" size={20} /><span>Home</span></a
 	>
 	<button
 		type="button"
@@ -123,20 +143,15 @@
 		/></button
 	>
 	<span id="search-capture-hint" class="sr-only">Swipe up or hold to capture</span>
-	<a href={href.agenda()} aria-current={route.name === 'agenda' ? 'page' : undefined}
-		><Icon name="agenda" size={20} /><span>Agenda</span></a
+	<a
+		href={href.daily(today)}
+		aria-current={route.name === 'daily' ? 'page' : undefined}
+		onclick={closeMenu}><Icon name="calendar" size={20} /><span>Today</span></a
 	>
-	<button
-		type="button"
-		onclick={() => (app.navOpen = true)}
-		aria-expanded={app.navOpen}
-		aria-controls="app-sidebar"
-		><span class="menu-icon"
-			><Icon name="menu" size={20} />{#if app.unsynced > 0}<span
-					class="badge"
-					aria-label={`${app.unsynced} unsynced`}
-				></span>{/if}</span
-		><span>Menu</span></button
+	<a
+		href={href.agenda()}
+		aria-current={route.name === 'agenda' ? 'page' : undefined}
+		onclick={closeMenu}><Icon name="agenda" size={20} /><span>Agenda</span></a
 	>
 </nav>
 
@@ -171,7 +186,8 @@
 		font-weight: 550;
 		text-decoration: none;
 	}
-	a[aria-current='page'] {
+	a[aria-current='page'],
+	.open {
 		color: var(--accent);
 	}
 	.search {

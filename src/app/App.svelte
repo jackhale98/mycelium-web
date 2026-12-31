@@ -532,10 +532,13 @@
 			grid-template-columns: minmax(0, 1fr);
 		}
 		.side {
+			/* From the left, over the Menu button that opens it, and down to the
+			   bottom bar: the same button closes it. */
 			position: fixed;
-			inset: 0 auto 0 0;
+			inset: 0 auto var(--nav-h, 0px) 0;
 			z-index: 50;
 			width: min(19rem, 86vw);
+			height: auto;
 			visibility: hidden;
 			transform: translateX(-102%);
 			transition:
@@ -550,10 +553,12 @@
 		}
 		.scrim {
 			position: fixed;
-			inset: 0;
+			inset: 0 0 var(--nav-h, 0px);
 			z-index: 40;
 			display: block;
 			border: 0;
+			/* A drag over it doesn't scroll the page behind. */
+			touch-action: none;
 			background: rgb(20 18 12 / 0.35);
 			opacity: 0;
 			pointer-events: none;

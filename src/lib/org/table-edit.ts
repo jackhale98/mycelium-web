@@ -13,7 +13,7 @@
 /// the first line's indentation is used for every line.
 
 import type { TableRow } from './table';
-import { detectEol, splitLines, type Change } from './text';
+import { detectEol, inLiteralBlock, splitLines, type Change, type Line } from './text';
 
 export interface TableBlock {
 	/** Offset of the table's first line, and of the end of its last line (before the newline). */
@@ -69,6 +69,27 @@ export function tableAt(source: string, offset: number): TableBlock | null {
 		indent: /^[ \t]*/.exec(block[0]!.text)![0],
 		rows: block.map((l) => parseTableLine(l.text)),
 	};
+}
+
+/** Every table in `source`, in order (not ones shown as an example or code). */
+export function tablesIn(source: string): TableBlock[] {
+	const out: TableBlock[] = [];
+	let run: Line[] = [];
+	const close = () => {
+		if (run.length)
+			out.push({
+				from: run[0]!.from,
+				to: run.at(-1)!.to,
+				indent: /^[ \t]*/.exec(run[0]!.text)![0],
+				rows: run.map((l) => parseTableLine(l.text)),
+			});
+		run = [];
+	};
+	for (const l of splitLines(source))
+		if (isTableLine(l.text) && !inLiteralBlock(l)) run.push(l);
+		else close();
+	close();
+	return out;
 }
 
 // East Asian Wide and Fullwidth characters, including emoji with emoji

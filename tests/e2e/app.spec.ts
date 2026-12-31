@@ -576,7 +576,7 @@ test('edit a heading from the agenda: date chip and heading sheet', async ({ pag
 	const row = page.locator('.agenda .item', { hasText: 'Ship the design system' }).first();
 	// The date chip opens the native picker; set the value as the picker would.
 	await row.locator('input[type="date"]').fill('2026-11-05');
-	await expect(row.getByRole('button', { name: /change due date/ })).toBeVisible();
+	await expect(row.getByRole('button', { name: /change deadline date/ })).toBeVisible();
 
 	await row.getByRole('button', { name: /Edit “Ship the design system”/ }).press('Enter');
 	const sheet = page.getByRole('dialog');
@@ -980,6 +980,8 @@ test('on a long note the toolbar comes back when you scroll up', async ({ page }
 const READING = 'b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d13';
 
 test('a table is edited in the table sheet and saved aligned, as org does', async ({ page }) => {
+	// The text itself (a phone's live preview shows the table as one).
+	await page.addInitScript(() => localStorage.setItem('mycelium:editor-mode', 'source'));
 	await open(page, `app#/node/${READING}`);
 	await page.getByRole('button', { name: 'Edit table' }).click();
 	const sheet = page.getByRole('dialog', { name: 'Edit table' });
@@ -1503,6 +1505,11 @@ test('folding as org does it: TAB and S-TAB in the editor, the chevron and Outli
 	await open(page, `app#/node/${PROJECT}`);
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
 	const editor = page.locator('.cm-content');
+	// Headings folded (drawers open closed, as in Emacs).
+	const folds = editor
+		.locator('.cm-line')
+		.filter({ hasNotText: /^:\w+:/ })
+		.locator('.cm-org-fold');
 	await editor.click();
 	await page.keyboard.press('ControlOrMeta+End');
 	await page.keyboard.insertText('\n* Garden\nSoil notes.\n** Beds\nRaised.\n** Paths\nGravel.');
@@ -1512,7 +1519,7 @@ test('folding as org does it: TAB and S-TAB in the editor, the chevron and Outli
 		await editor.getByText('* Garden').click();
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Tab');
-		await expect(editor.locator('.cm-org-fold')).toHaveCount(1);
+		await expect(folds).toHaveCount(1);
 		await expect(editor).not.toContainText('Soil notes.');
 		await page.keyboard.press('Tab');
 		await expect(editor).toContainText('Soil notes.');
@@ -1520,7 +1527,7 @@ test('folding as org does it: TAB and S-TAB in the editor, the chevron and Outli
 		await expect(editor).not.toContainText('Raised.');
 		await page.keyboard.press('Tab');
 		await expect(editor).toContainText('Raised.');
-		await expect(editor.locator('.cm-org-fold')).toHaveCount(0);
+		await expect(folds).toHaveCount(0);
 		// S-TAB: the whole file to its top headings, then back.
 		await page.keyboard.press('Shift+Tab');
 		await expect(editor).not.toContainText('Soil notes.');

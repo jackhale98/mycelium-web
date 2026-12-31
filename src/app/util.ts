@@ -1,5 +1,5 @@
 import type { KeywordConfig, OrgTimestamp } from '$lib/org';
-import { addDays, dayNameFor } from '$lib/org';
+import { addDays, dayNameFor, readRepeater } from '$lib/org';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const LONG_DAYS: Record<string, string> = {
@@ -45,6 +45,23 @@ export function relativeDay(iso: string, today: string): string {
 	if (iso === addDays(today, -1)) return 'Yesterday';
 	const diff = Math.round((Date.parse(iso) - Date.parse(today)) / 86400000);
 	return diff > 0 ? `In ${diff} days` : `${-diff} days ago`;
+}
+
+/** The ISO week number, as org's week agenda gives it (`W53`). */
+export function isoWeek(iso: string): number {
+	// The week is the one its Thursday is in.
+	const d = new Date(`${iso}T00:00:00Z`);
+	d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+	const jan1 = Date.UTC(d.getUTCFullYear(), 0, 1);
+	return Math.ceil(((d.getTime() - jan1) / 86_400_000 + 1) / 7);
+}
+
+/** A repeater cookie in words: `+1w` → `weekly`, `.+2d/4d` → `every 2 days`. */
+export function repeatWords(repeater: string): string {
+	const r = readRepeater(repeater);
+	if (!r) return repeater;
+	if (r.n === 1) return { h: 'hourly', d: 'daily', w: 'weekly', m: 'monthly', y: 'yearly' }[r.unit];
+	return `every ${r.n} ${{ h: 'hours', d: 'days', w: 'weeks', m: 'months', y: 'years' }[r.unit]}`;
 }
 
 export function tsLabel(ts: OrgTimestamp): string {

@@ -207,17 +207,23 @@
 		const wrap = floatWrap;
 		if (!head || !wrap) return;
 		let last: number | null = null;
+		let tall = 0;
 		let travel = 0;
 		let down = 0;
 		const onScroll = (e: Event) => {
-			const t = e.target;
-			const y =
-				t instanceof Element ? t.scrollTop : (document.scrollingElement?.scrollTop ?? scrollY);
-			if (!(t instanceof Element) || t.contains(head)) {
+			const t = e.target instanceof Element ? e.target : document.scrollingElement;
+			const y = t?.scrollTop ?? scrollY;
+			if (!t || t.contains(head)) {
+				// Folding makes the page shorter, which moves it up: that's not scrolling.
+				const height = t?.scrollHeight ?? 0;
+				const shrank = height < tall - 40;
+				tall = height;
 				const top = parseFloat(getComputedStyle(wrap).top) || 0;
 				if (head.getBoundingClientRect().bottom > top) {
 					floating = false;
 					travel = 0;
+				} else if (shrank) {
+					travel = down = 0;
 				} else if (last !== null) {
 					const dy = y - last;
 					// A deliberate upward scroll (~40px) shows it and a deliberate

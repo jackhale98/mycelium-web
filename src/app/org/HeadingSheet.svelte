@@ -1,16 +1,18 @@
 <script lang="ts">
+	import { autogrow } from '../actions/autogrow';
 	import { closeOnBackdrop } from '../actions/close-on-backdrop';
+	import { composing } from '../actions/keys';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import Icon from '../components/Icon.svelte';
 	import TabRefused from '../components/TabRefused.svelte';
 	import { router } from '../router.svelte';
 	import { app } from '../state.svelte';
+	import EntryNotes from './EntryNotes.svelte';
 	import HeadingActions from './HeadingActions.svelte';
 	import PropertiesEditor from '../components/PropertiesEditor.svelte';
 
 	let dialog: HTMLDialogElement | undefined = $state();
-	let returnFocus: HTMLElement | null = null;
 	let title = $state('');
 
 	const target = $derived(app.headingSheet);
@@ -22,7 +24,6 @@
 	$effect(() => {
 		if (!dialog) return;
 		if (target && !dialog.open) {
-			returnFocus = document.activeElement as HTMLElement | null;
 			title = h?.title ?? '';
 			dialog.showModal();
 		} else if (!target && dialog.open) dialog.close();
@@ -37,10 +38,13 @@
 		app.headingSheet = null;
 	}
 
+	/** A heading is one line, however its text was pasted. */
+	const oneLine = (s: string) => s.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+
 	/** Save the title if it was changed; false if it couldn't be. */
 	function saveTitle(): boolean {
-		if (!target || !h || title.trim() === h.title.trim()) return true;
-		return app.setTitle(target.path, target.pos, title);
+		if (!target || !h || oneLine(title) === h.title.trim()) return true;
+		return app.setTitle(target.path, target.pos, oneLine(title));
 	}
 
 	function openEditor() {
@@ -69,7 +73,6 @@
 	aria-labelledby="hs-title"
 	onclose={() => {
 		app.headingSheet = null;
-		returnFocus?.focus?.();
 	}}
 >
 	{#if target && h}
@@ -91,14 +94,30 @@
 				}}
 			>
 				<label class="sr-only" for="hs-heading">Heading</label>
-				<input
+				<!-- As tall as the title is long: all of it shows. Enter saves it. -->
+				<textarea
 					id="hs-heading"
 					class="title-input"
+					rows="1"
+					enterkeyhint="done"
 					bind:value={title}
+					use:autogrow={title}
 					onblur={saveTitle}
-					autocomplete="off"
-				/>
+					onkeydown={(e) => {
+						if (e.key !== 'Enter' || composing(e)) return;
+						e.preventDefault();
+						e.currentTarget.blur();
+					}}
+					autocomplete="off"></textarea>
 			</form>
+			{#key target}
+				<EntryNotes
+					path={target.path}
+					pos={target.pos}
+					start={target.notes ?? false}
+					onfollow={close}
+				/>
+			{/key}
 			<HeadingActions
 				path={target.path}
 				offset={target.pos}
@@ -209,16 +228,27 @@
 		font-family: var(--font-read);
 		font-size: 1.4rem;
 		font-weight: 600;
+		line-height: 1.3;
+		resize: none;
+		overflow: hidden;
 	}
 	.title-input:focus {
 		border-color: var(--accent);
 		outline: none;
 	}
+	/* Always in reach, however long the sheet is. */
 	footer {
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;
 		gap: 0.5rem;
+		margin: 0 -1.25rem -1.25rem;
+		padding: 0.75rem 1.25rem 1rem;
+		border-top: 1px solid var(--border);
+		background: var(--surface);
 	}
 	/* Phones: a bottom sheet. */
 	@media (max-width: 720px) {
@@ -230,7 +260,6 @@
 			margin: auto 0 var(--kb, 0px);
 			border-width: 1px 0 0;
 			border-radius: 20px 20px 0 0;
-			animation: up 0.22s var(--ease);
 		}
 		.body {
 			padding: 0.5rem 1rem calc(1rem + env(safe-area-inset-bottom));
@@ -245,15 +274,20 @@
 		}
 		footer {
 			justify-content: stretch;
+			gap: 0.4rem;
+			margin: 0 -1rem calc(-1rem - env(safe-area-inset-bottom));
+			padding: 0.6rem 1rem calc(0.6rem + env(safe-area-inset-bottom));
 		}
+		/* All three on one row. */
 		footer .btn {
-			flex: 1;
+			flex: 1 1 auto;
+			gap: 0.3rem;
+			height: 2.75rem;
+			padding: 0 0.5rem;
+			font-size: 0.85rem;
 		}
-	}
-	@keyframes up {
-		from {
-			transform: translateY(40%);
-			opacity: 0.4;
+		.title-input {
+			font-size: 1.25rem !important;
 		}
 	}
 </style>

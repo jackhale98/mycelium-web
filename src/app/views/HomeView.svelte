@@ -1,7 +1,7 @@
 <script lang="ts">
 	import AgendaList from '../components/AgendaList.svelte';
 	import Icon from '../components/Icon.svelte';
-	import { groupAgenda } from '../agenda';
+	import { groupAgenda, withAppointments } from '../agenda';
 	import { href } from '../router.svelte';
 	import { describeTarget, templatePrompts } from '$lib/org';
 	import { app } from '../state.svelte';
@@ -19,7 +19,10 @@
 		return groupAgenda(app.vault, today);
 	});
 	const attention = $derived(agenda.overdue.length + agenda.today.length);
-	const focus = $derived([...agenda.overdue, ...agenda.today, ...agenda.upcoming].slice(0, 6));
+	const focus = $derived.by(() => {
+		const { overdue, today: now, upcoming } = withAppointments(app.vault, agenda, today);
+		return [...overdue, ...now, ...upcoming].slice(0, 6);
+	});
 
 	const recent = $derived.by(() => {
 		void app.rev;

@@ -544,7 +544,14 @@
 	<h2 id="month-day">
 		{longDay(selected)}{#if selected === today}<span class="now">Today</span>{/if}<span
 			class="count">{selectedDay?.items.length ?? 0}</span
-		>
+		>{#if selected >= today && (!phone || expanded)}<button
+				type="button"
+				class="add-day"
+				aria-label={`Add a task on ${longDay(selected)}`}
+				title="Add a task on this day"
+				onpointerdown={(e) => e.stopPropagation()}
+				onclick={() => app.addTask(selected)}><Icon name="plus" size={16} /></button
+			>{/if}
 	</h2>
 {/snippet}
 
@@ -752,7 +759,30 @@
 	h2 .count {
 		margin-left: 0.5rem;
 	}
+	.add-day {
+		display: grid;
+		place-items: center;
+		width: 2.25rem;
+		height: 2.25rem;
+		margin: -0.5rem 0 -0.5rem auto;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: var(--text-muted);
+	}
+	.add-day:hover {
+		background: var(--surface-2);
+		color: var(--accent);
+	}
+	@media (pointer: coarse) {
+		.add-day {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+	}
 	.side h2 {
+		display: flex;
+		align-items: center;
 		margin: 0 0 0.25rem;
 		font-size: 1.05rem;
 	}
@@ -884,6 +914,8 @@
 			padding-bottom: 0.25rem;
 		}
 		.dhead h2 {
+			display: flex;
+			align-items: center;
 			margin: 0;
 			padding: 0;
 			border: 0;

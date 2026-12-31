@@ -17,12 +17,32 @@
 			icon: IconName;
 			href: string;
 			match: (r: typeof route) => boolean;
+			/** On phones it's in the bottom bar, right below this menu. */
+			inBar?: boolean;
 		}[]
 	>([
-		{ label: 'Home', icon: 'home', href: href.home(), match: (r) => r.name === 'home' },
-		{ label: 'Today', icon: 'calendar', href: href.daily(today), match: (r) => r.name === 'daily' },
+		{
+			label: 'Home',
+			icon: 'home',
+			href: href.home(),
+			match: (r) => r.name === 'home',
+			inBar: true,
+		},
+		{
+			label: 'Today',
+			icon: 'calendar',
+			href: href.daily(today),
+			match: (r) => r.name === 'daily',
+			inBar: true,
+		},
 		{ label: 'Dailies', icon: 'inbox', href: href.dailies(), match: (r) => r.name === 'dailies' },
-		{ label: 'Agenda', icon: 'agenda', href: href.agenda(), match: (r) => r.name === 'agenda' },
+		{
+			label: 'Agenda',
+			icon: 'agenda',
+			href: href.agenda(),
+			match: (r) => r.name === 'agenda',
+			inBar: true,
+		},
 		{ label: 'Inbox', icon: 'feather', href: href.triage(), match: (r) => r.name === 'triage' },
 		{ label: 'Search', icon: 'search', href: href.search(), match: (r) => r.name === 'search' },
 		{ label: 'Graph', icon: 'graph', href: href.graph(), match: (r) => r.name === 'graph' },
@@ -92,7 +112,7 @@
 	<nav aria-label="Main">
 		<ul class="nav">
 			{#each nav as item (item.label)}
-				<li>
+				<li class:in-bar={item.inBar}>
 					<a href={item.href} aria-current={item.match(route) ? 'page' : undefined}>
 						<Icon name={item.icon} size={17} />{item.label}
 						{#if item.label === 'Changes' && app.git.changes.length}<span class="count"
@@ -216,6 +236,7 @@
 		text-transform: uppercase;
 	}
 	.sizes {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: flex-end;
 		gap: 0.25rem;
@@ -477,18 +498,44 @@
 		.close {
 			display: grid;
 		}
-		/* Phones and tablets: finger-sized targets, clear of the home indicator. */
+		/* The bottom bar has these: the room goes to the notes. */
+		.search,
+		.in-bar {
+			display: none;
+		}
+		/* Large text on a short phone: all of it scrolls. */
+		.sidebar {
+			overflow-y: auto;
+			overscroll-behavior: contain;
+		}
+		.notes {
+			min-height: 6rem;
+		}
+		.notes a {
+			padding-block: 0.55rem;
+			font-size: 0.92rem;
+		}
+		.new {
+			width: 2.75rem;
+			height: 2.75rem;
+			margin-right: -0.5rem;
+		}
+		.text-pop {
+			inset: auto auto calc(var(--nav-h, 0px) + 4rem) 1rem;
+			max-width: calc(100vw - 2rem);
+		}
+		/* Phones and tablets: finger-sized targets (the bottom bar, below, clears the home indicator). */
 		.foot {
-			padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+			padding: 0.75rem 0 0.5rem;
 		}
 		.foot-row {
 			flex-wrap: wrap;
-			gap: 0.5rem;
+			gap: 0.2rem;
 		}
 		.settings {
-			flex: 1 0 100%;
+			flex: 1 0 auto;
 			min-height: 2.75rem;
-			padding: 0 0.75rem;
+			padding: 0 0.25rem;
 			margin-left: 0;
 			font-size: 0.92rem;
 		}
@@ -498,7 +545,7 @@
 			font-size: 1.05rem;
 		}
 		.theme button {
-			width: 2.75rem;
+			width: 2.4rem;
 			height: 2.75rem;
 		}
 	}

@@ -3,7 +3,7 @@
 /// text (up to its first child), and its direct children.
 
 import { lineLevel } from './headline';
-import { splitLines } from './text';
+import { inLiteralBlock, splitLines } from './text';
 
 export interface OutlineHeading {
 	/** Start of the heading line. */
@@ -81,4 +81,37 @@ export function startupVisibility(source: string): 'overview' | 'contents' | 'al
 		}
 	}
 	return found;
+}
+
+/**
+ * What hiding each drawer (`:PROPERTIES:`, `:LOGBOOK:`…) hides: from the end
+ * of its first line to the end of `:END:`.
+ */
+export function drawerSpans(source: string): { from: number; to: number }[] {
+	const out: { from: number; to: number }[] = [];
+	/** The end of an open drawer's first line. */
+	let open: number | null = null;
+	for (const line of splitLines(source)) {
+		if (inLiteralBlock(line)) continue;
+		if (lineLevel(line)) open = null; // never closed: only text
+		const name = /^[ \t]*:([\w-]+):[ \t]*$/.exec(line.text)?.[1]?.toLowerCase();
+		if (!name) continue;
+		if (name !== 'end') open ??= line.to;
+		else if (open !== null) {
+			out.push({ from: open, to: line.to });
+			open = null;
+		}
+	}
+	return out;
+}
+
+/** Whether a file opens with its drawers closed: org does, unless its `#+STARTUP:` says not to. */
+export function hidesDrawers(source: string): boolean {
+	let hide = true;
+	for (const m of source.matchAll(/^[ \t]*#\+startup:[ \t]*(.*)$/gim))
+		for (const word of m[1]!.toLowerCase().split(/\s+/)) {
+			if (word === 'nohidedrawers' || word === 'showeverything') hide = false;
+			else if (word === 'hidedrawers') hide = true;
+		}
+	return hide;
 }
