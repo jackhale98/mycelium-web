@@ -29,12 +29,16 @@
 						!['checkbox', 'radio', 'button', 'submit', 'range', 'color', 'file'].includes(t.type)))
 			);
 		};
-		const on = (e: FocusEvent) => {
-			if (editable(e)) editing = true;
+		// (A focused field taken off the page reports it while the page is being
+		// drawn, when nothing may change: a moment later.)
+		let focused = false;
+		const set = (to: boolean) => (e: FocusEvent) => {
+			if (!editable(e)) return;
+			focused = to;
+			queueMicrotask(() => (editing = focused));
 		};
-		const off = (e: FocusEvent) => {
-			if (editable(e)) editing = false;
-		};
+		const on = set(true);
+		const off = set(false);
 		const measure = () => (keyboard = window.innerHeight - vv.height > 120);
 		document.addEventListener('focusin', on);
 		document.addEventListener('focusout', off);

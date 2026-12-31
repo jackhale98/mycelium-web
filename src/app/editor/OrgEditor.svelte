@@ -69,6 +69,8 @@
 		title: string;
 	} | null>(null);
 	let refTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Table formulas that C-c C-c couldn't work out, and why. */
+	let unworked = $state<string[]>([]);
 
 	/** Link suggestions in the text being edited (not ones already linked from it). */
 	function mentionsOf(text: string) {
@@ -232,6 +234,9 @@
 							refPaste = p;
 							if (refTimer) clearTimeout(refTimer);
 							refTimer = setTimeout(() => (refPaste = null), 12_000);
+						},
+						onFormulas(why) {
+							unworked = why.slice(0, 3);
 						},
 						...(touch ? { onTable: openTable } : {}),
 						onCursor(v) {
@@ -548,6 +553,21 @@
 			onclick={() => (refPaste = null)}>×</button
 		>
 	</div>
+{:else if unworked.length}
+	<div class="ref-paste" role="status">
+		<span
+			>{#each unworked as why (why)}<span class="why">{why}</span>{/each}</span
+		>
+		<button
+			type="button"
+			class="btn small icon-only"
+			aria-label="Dismiss"
+			onclick={() => {
+				unworked = [];
+				view?.focus();
+			}}>×</button
+		>
+	</div>
 {/if}
 <!-- The Picture button's file chooser: phones offer the camera and photo library. -->
 <input
@@ -588,6 +608,9 @@
 		.fallback {
 			font-size: max(16px, 1.08rem);
 		}
+	}
+	.why {
+		display: block;
 	}
 	.ref-paste {
 		position: fixed;

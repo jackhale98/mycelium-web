@@ -34,6 +34,11 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
 - **Tables, the org way:** Tab, Enter and M-arrows realign and reshape tables
   exactly as `org-table-align` does; on phones, a table sheet edits cells in a
   grid (or one row at a time) and writes the table back aligned.
+- **Table formulas (`#+TBLFM`):** sums, averages, prices, times and dates,
+  worked out as Emacs does (checked against it). Pick fields instead of typing
+  `$2*$3`; formulas follow the rows and columns you move. In the editor, `=…`
+  or `:=…` in a field and `C-c C-c` work as in org. Emacs Lisp formulas are
+  left as they are.
 - **Maths that works first time:** a formula sheet with a palette and a live
   KaTeX preview explains mistakes in plain words; in the editor the formula
   under the cursor is previewed, broken ones are underlined, and `\` offers

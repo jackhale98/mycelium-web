@@ -67,6 +67,8 @@ export interface EditorHooks {
 	onImage?: (file: File, pos: number) => void;
 	/** A table shown as one was tapped, at `pos` (touch screens). Without this, tables show as source. */
 	onTable?: (view: EditorView, pos: number) => void;
+	/** A table's formulas were worked out: which weren't, and why (or none). */
+	onFormulas?: (why: string[]) => void;
 	/** Focus moved in or out, or the cursor moved (for the formatting bar). */
 	onCursor?: (view: EditorView) => void;
 	/** Link suggestions in this text: other notes' titles written as plain words. */
@@ -717,6 +719,7 @@ export function createEditor(
 	root.append(parent);
 	const mentions = mentionMarks(hooks);
 	const link = linkHere(hooks, mentions);
+	const workOut = table.recalculateHere((why) => hooks.onFormulas?.(why));
 	const view = new EditorView({
 		parent,
 		root,
@@ -762,7 +765,8 @@ export function createEditor(
 					{ key: 'Alt-Shift-ArrowUp', run: table.deleteThisRow },
 					{ key: 'Alt-Shift-ArrowRight', run: table.insertColumnHere },
 					{ key: 'Alt-Shift-ArrowLeft', run: table.deleteThisColumn },
-					{ key: 'Ctrl-c Ctrl-c', run: toggleItemCheckbox },
+					{ key: 'Ctrl-c Ctrl-c', run: (v) => workOut(v) || toggleItemCheckbox(v) },
+					{ key: 'Ctrl-c *', run: workOut },
 					...closeBracketsKeymap,
 					...completionKeymap,
 					...searchKeymap,

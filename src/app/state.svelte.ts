@@ -8,7 +8,6 @@
 
 import { panes } from './panes.svelte';
 import {
-	detectEol,
 	applyChanges,
 	applyQuickAdd,
 	isHabit,
@@ -58,8 +57,8 @@ import {
 	clockIn,
 	clockMillis,
 	formatDuration,
-	formatTable,
-	tableAt,
+	tableChanges,
+	tableSource,
 	type TableRow,
 	clockOut,
 	runningClocks,
@@ -1718,19 +1717,25 @@ class AppState {
 	tableSheet = $state<{ path: string; offset: number; done?: () => void } | null>(null);
 
 	/**
-	 * Write a table back, aligned as org-table-align does. `before` is the
-	 * table's text when editing began: if it has changed since (a sync, or
-	 * Emacs), nothing is written and this returns false.
+	 * Write a table back, aligned as org-table-align does, with its formulas
+	 * (`#+TBLFM`). `before` is their text when editing began: if it has changed
+	 * since (a sync, or Emacs), nothing is written and this returns false.
 	 */
-	replaceTable(path: string, offset: number, before: string, rows: TableRow[]): boolean {
+	replaceTable(
+		path: string,
+		offset: number,
+		before: string,
+		rows: TableRow[],
+		formulas: string[],
+	): boolean {
 		const file = this.vault.file(path);
-		const t = file && tableAt(file.source, offset);
+		const t = file && tableSource(file.source, offset);
 		if (!file || !t || file.source.slice(t.from, t.to) !== before) return false;
-		const text = formatTable(rows, t.indent, detectEol(file.source));
-		if (text === before) return true;
+		const changes = tableChanges(file.source, offset, rows, formulas);
+		if (!changes.length) return true;
 		return this.#write(
 			path,
-			applyChanges(file.source, [{ from: t.from, to: t.to, insert: text }]),
+			applyChanges(file.source, changes),
 			`Edit table in ${this.#title(path)}`,
 		);
 	}
