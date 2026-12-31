@@ -7,6 +7,7 @@
 	import { serviceLabel } from '$lib/sync/services';
 	import { OAUTH_CONFIG, OAUTH_REDIRECT } from '../config';
 	import { app } from '../state.svelte';
+	import { onMount, tick } from 'svelte';
 
 	const STATUS = { added: 'A', modified: 'M', deleted: 'D' } as const;
 
@@ -30,6 +31,8 @@
 		remote: [],
 	});
 	let newBranch = $state('');
+	let branching = $state(false);
+	let branchField: HTMLInputElement | undefined = $state();
 	let committing = $state(false);
 
 	const changes = $derived(app.git.changes);
@@ -37,7 +40,12 @@
 	const busy = $derived(app.sync.kind === 'busy');
 
 	$effect(() => {
-		document.title = 'Changes · Mycelium';
+		document.title = `${app.cloud ? 'Sync' : 'Changes'} · Mycelium`;
+	});
+
+	// What was typed just before coming here belongs in the list.
+	onMount(() => {
+		if (app.workspace) void app.flush().then(() => app.refreshGit());
 	});
 
 	// Reload history and branches whenever HEAD may have moved.
@@ -113,7 +121,7 @@
 		toggled = new Map(changes.map((c) => [c.path, value]));
 	}
 
-	async function commit(e?: Event) {
+	async function commit(e?: Event, thenSync = false) {
 		e?.preventDefault();
 		if (!message.trim() || selected.length === 0 || committing) return;
 		committing = true;
@@ -122,6 +130,7 @@
 				message = '';
 				excluded = new Set();
 				toggled = new Map();
+				if (thenSync) await app.syncRemote();
 			}
 		} finally {
 			committing = false;
@@ -169,7 +178,25 @@
 		if (!name) return;
 		await app.createBranch(name);
 		newBranch = '';
+		branching = false;
 	}
+
+	/** What a changed file is called: its note's title, or just its name. */
+	const called = (path: string) => {
+		void app.rev;
+		return app.vault.file(path)?.index.title || path.split('/').pop()!;
+	};
+
+	const commits = (n: number) => `${n} ${n === 1 ? 'commit' : 'commits'}`;
+	/** Where this branch stands with the remote, in words. */
+	const standing = $derived(
+		[
+			app.git.behind ? `${commits(app.git.behind)} to pull` : '',
+			app.git.ahead ? `${commits(app.git.ahead)} to push` : '',
+		]
+			.filter(Boolean)
+			.join(', ') || 'In step with origin when last checked',
+	);
 
 	function when(ts: number) {
 		const d = new Date(ts * 1000);
@@ -186,11 +213,10 @@
 </script>
 
 <div class="page wide">
-	<h1>Changes</h1>
-	{#if !app.cloud}
+	<h1>{app.cloud ? 'Sync' : 'Changes'}</h1>
+	{#if app.workspace}
 		<p class="lede">
-			Edits save to the working tree as you type. Pick what to commit, write a message, and push
-			when you're ready.
+			Edits are saved as you type. Commit them when you like, then sync to share them.
 		</p>
 	{/if}
 
@@ -251,7 +277,9 @@
 						>{dbx.conflicts === 1 ? 'A file was' : `${dbx.conflicts} files were`} changed here and elsewhere
 						in the same place.</span
 					>
-					<button type="button" class="btn small" onclick={() => app.syncCloud()}>Resolve…</button>
+					<button type="button" class="btn small" onclick={() => app.reviewConflicts()}
+						>Resolve…</button
+					>
 				</p>
 			{/if}
 			{#if toUpload.length}
@@ -306,50 +334,91 @@
 						{/if}
 					</select>
 				</label>
-				<form class="new-branch" onsubmit={create}>
+				<button
+					type="button"
+					class="btn small"
+					aria-expanded={branching}
+					aria-controls="new-branch"
+					onclick={() => {
+						branching = !branching;
+						if (branching) void tick().then(() => branchField?.focus());
+					}}><Icon name="plus" size={14} />New branch</button
+				>
+				{#if app.git.hasRemote}
+					<div class="remote">
+						<span class="standing" role="status">{standing}</span>
+						<div class="ways">
+							<button
+								type="button"
+								class="btn small quiet"
+								title="Look for new commits, without changing anything"
+								disabled={busy}
+								onclick={() => app.fetchRemote()}>Fetch</button
+							>
+							<button
+								type="button"
+								class="btn small quiet"
+								disabled={busy}
+								onclick={() => app.pullOnly()}>Pull</button
+							>
+							<button
+								type="button"
+								class="btn small quiet"
+								disabled={busy}
+								onclick={() => app.push()}>Push</button
+							>
+							<button
+								type="button"
+								class="btn small sync"
+								class:primary={app.git.ahead + app.git.behind > 0}
+								title="Pull, then push your commits"
+								disabled={busy}
+								onclick={() => app.syncRemote()}><Icon name="sync" size={14} />Sync</button
+							>
+						</div>
+					</div>
+				{:else}
+					<span class="standing">No remote: commits stay in this browser</span>
+				{/if}
+			</div>
+			{#if branching}
+				<form class="new-branch" id="new-branch" onsubmit={create}>
 					<input
 						class="input"
-						placeholder="new-branch"
+						placeholder="Name, such as ideas"
 						aria-label="New branch name"
+						autocapitalize="off"
+						autocorrect="off"
+						spellcheck="false"
+						bind:this={branchField}
 						bind:value={newBranch}
 						pattern="[^\s~^:?*\[\\]+"
 					/>
-					<button class="btn small" disabled={!newBranch.trim() || busy}>Create</button>
+					<button class="btn small primary" disabled={!newBranch.trim() || busy}>Create</button>
 				</form>
-				{#if app.git.hasRemote}
-					<div class="remote">
-						<span class="ab" title="Behind / ahead of origin"
-							>↓{app.git.behind} ↑{app.git.ahead}</span
-						>
-						<button
-							type="button"
-							class="btn small"
-							disabled={busy}
-							onclick={() => app.fetchRemote()}>Fetch</button
-						>
-						<button type="button" class="btn small" disabled={busy} onclick={() => app.pull()}
-							><Icon name="download" size={14} />Pull</button
-						>
-						<button
-							type="button"
-							class="btn small"
-							class:primary={app.git.ahead > 0}
-							disabled={busy}
-							onclick={() => app.push()}><Icon name="upload" size={14} />Push</button
-						>
-					</div>
-				{:else}
-					<span class="ab">No remote — commits stay in this browser</span>
-				{/if}
-			</div>
+			{/if}
 		</section>
+
+		{#if app.unsettled.length}
+			<div class="notice warn unsettled" role="status">
+				<Icon name="alert" size={16} />
+				<span
+					>{app.unsettled.length === 1
+						? `${called(app.unsettled[0]!.path)} was`
+						: `${app.unsettled.length} files were`} changed here and on origin in ways that need you to
+					choose. Nothing is merged until then.</span
+				>
+				<button type="button" class="btn small" onclick={() => app.reviewConflicts()}
+					>Resolve…</button
+				>
+			</div>
+		{/if}
 
 		<section class="panel" aria-labelledby="wt-h">
 			<div class="wt-head">
 				<h2 id="wt-h">
-					Working tree <span class="muted"
-						>{changes.length ? `${changes.length} changed` : 'clean'}</span
-					>
+					Uncommitted changes{#if changes.length}
+						<span class="muted">{changes.length}</span>{/if}
 				</h2>
 				{#if changes.length > 1}
 					<button type="button" class="btn small" onclick={() => setAll(!allOpen)}
@@ -360,6 +429,41 @@
 			{#if changes.length === 0}
 				<p class="empty">Nothing to commit. Edit a note and it shows up here.</p>
 			{:else}
+				<form class="commit" onsubmit={commit}>
+					<label class="sr-only" for="commit-msg">Commit message</label>
+					<textarea
+						id="commit-msg"
+						class="input"
+						rows="2"
+						placeholder="What changed? (commit message)"
+						bind:value={message}
+						{onkeydown}></textarea>
+					<div class="row">
+						<span class="hint"
+							>{selected.length === changes.length
+								? changes.length === 1
+									? '1 file'
+									: `All ${changes.length} files`
+								: `${selected.length} of ${changes.length} files`}<span class="keys"
+								>&nbsp;· Ctrl/⌘ + Enter</span
+							></span
+						>
+						{#if app.git.hasRemote}
+							<button
+								type="button"
+								class="btn small"
+								disabled={!message.trim() || selected.length === 0 || committing || busy}
+								onclick={(e) => commit(e, true)}
+								><Icon name="sync" size={14} />Commit and sync</button
+							>
+						{/if}
+						<button
+							class="btn small primary"
+							disabled={!message.trim() || selected.length === 0 || committing}
+							><Icon name="commit" size={15} />Commit</button
+						>
+					</div>
+				</form>
 				<ul class="files">
 					{#each changes as c (c.path)}
 						{@const d = diffs.get(c.path)}
@@ -380,7 +484,10 @@
 									aria-controls={`diff-${c.path}`}
 								>
 									<span class={`st ${c.status}`} title={c.status}>{STATUS[c.status]}</span>
-									<span class="path">{c.path}</span>
+									<span class="what"
+										><span class="called">{called(c.path)}</span><span class="path">{c.path}</span
+										></span
+									>
 									{#if d}<span class="counts"
 											><span class="plus">+{d.added}</span><span class="minus">−{d.removed}</span
 											></span
@@ -415,7 +522,7 @@
 									{:else}
 										{#each d.hunks as hunk, i (i)}
 											<div class="hunk-head">
-												<span>@@ −{hunk.oldStart} +{hunk.newStart} @@</span>
+												<span>Line {hunk.newStart}</span>
 												{#if d.headings[i]}<span class="in">{d.headings[i]}</span>{/if}
 												{#if c.status === 'modified'}
 													<button
@@ -461,25 +568,6 @@
 						</li>
 					{/each}
 				</ul>
-
-				<form class="commit" onsubmit={commit}>
-					<label class="sr-only" for="commit-msg">Commit message</label>
-					<textarea
-						id="commit-msg"
-						class="input"
-						rows="3"
-						placeholder="Commit message"
-						bind:value={message}
-						{onkeydown}></textarea>
-					<div class="row between">
-						<span class="hint">{selected.length} of {changes.length} files · ⌘/Ctrl + Enter</span>
-						<button
-							class="btn primary"
-							disabled={!message.trim() || selected.length === 0 || committing}
-							><Icon name="commit" size={15} />Commit</button
-						>
-					</div>
-				</form>
 			{/if}
 			<label class="auto">
 				<input
@@ -492,7 +580,7 @@
 							() => !!app.activeVault?.autoCommit,
 						)}
 				/>
-				Commit every edit automatically (one commit per change, with a generated message)
+				Commit every edit by itself, with a message written for you
 			</label>
 		</section>
 
@@ -504,10 +592,12 @@
 				<ol class="history">
 					{#each history as c, i (c.oid)}
 						<li>
-							<span class="oid">{c.oid.slice(0, 7)}</span>
 							<span class="msg">{c.message.split('\n')[0]}</span>
-							{#if i < app.git.ahead}<span class="tag">unpushed</span>{/if}
-							<span class="meta">{c.author.name} · {when(c.author.timestamp)}</span>
+							{#if app.git.hasRemote && i < app.git.ahead}<span class="tag">to push</span>{/if}
+							<span class="meta"
+								>{c.author.name} · {when(c.author.timestamp)} ·
+								<span class="oid">{c.oid.slice(0, 7)}</span></span
+							>
 						</li>
 					{/each}
 				</ol>
@@ -552,6 +642,13 @@
 		max-width: none;
 		padding-inline: 2.5rem;
 	}
+	.unsettled {
+		align-items: center;
+		margin-block: 1.25rem;
+	}
+	.unsettled span {
+		flex: 1;
+	}
 	.bar .row {
 		gap: 0.75rem;
 	}
@@ -573,25 +670,40 @@
 	}
 	.new-branch {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 0.4rem;
+		gap: 0.5rem;
+		margin-top: 0.9rem;
 	}
 	.new-branch .input {
-		width: 9.5rem;
+		flex: 0 1 16rem;
+		min-width: 0;
 		height: 2rem;
 		font-family: var(--font-mono);
 		font-size: 0.8rem;
 	}
 	.remote {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 0.5rem 0.9rem;
 		margin-left: auto;
 	}
-	.ab {
+	.standing {
 		color: var(--text-muted);
-		font-family: var(--font-mono);
-		font-size: 0.78rem;
+		font-size: 0.82rem;
+	}
+	.ways {
+		display: flex;
+		align-items: center;
+		gap: 0.15rem;
+	}
+	.sync {
+		margin-left: 0.4rem;
+	}
+	/* Each step by itself, for those who want it: Sync does them all. */
+	.quiet {
+		border-color: transparent;
+		background: none;
+		color: var(--text-2);
 	}
 	h2 {
 		display: flex;
@@ -649,7 +761,7 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	.toggle:hover .path {
+	.toggle:hover .called {
 		color: var(--accent);
 	}
 	.counts {
@@ -675,6 +787,7 @@
 		transform: rotate(180deg);
 	}
 	.st {
+		flex: none;
 		display: grid;
 		place-items: center;
 		width: 1.3rem;
@@ -696,15 +809,26 @@
 		background: var(--danger-soft);
 		color: var(--danger);
 	}
-	.path {
+	.what {
+		display: flex;
+		flex-direction: column;
 		min-width: 0;
+	}
+	.called,
+	.path {
 		overflow: hidden;
-		color: var(--text);
-		font-family: var(--font-mono);
-		font-size: 0.82rem;
-		text-align: left;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.called {
+		color: var(--text);
+		font-size: 0.9rem;
+		font-weight: 600;
+	}
+	.path {
+		color: var(--text-muted);
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
 	}
 	.icon-btn {
 		display: grid;
@@ -736,15 +860,20 @@
 	.change-head {
 		display: flex;
 		justify-content: flex-end;
-		padding: 0.15rem 0.5rem;
+		padding: 0.1rem 0.5rem;
 		border-top: 1px dashed var(--border);
-		background: var(--surface);
 	}
 	.change-head .revert {
-		min-height: 1.6rem;
+		height: 1.6rem;
+		border-color: transparent;
+		background: none;
+		color: var(--text-2);
 		font-family: var(--font-ui);
 		padding: 0 0.55rem;
 		font-size: 0.74rem;
+	}
+	.change-head .revert:hover {
+		background: var(--surface-2);
 	}
 	.hunk-head {
 		display: flex;
@@ -794,15 +923,16 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.6rem;
+		margin-bottom: 1.1rem;
+	}
+	.commit .hint {
+		margin-right: auto;
 	}
 	.commit textarea {
 		height: auto;
 		padding: 0.6rem 0.8rem;
 		font-family: var(--font-ui);
 		resize: vertical;
-	}
-	.between {
-		justify-content: space-between;
 	}
 	.hint {
 		color: var(--text-muted);
@@ -832,14 +962,13 @@
 		border-top: 1px solid var(--border);
 	}
 	.oid {
-		color: var(--accent);
 		font-family: var(--font-mono);
-		font-size: 0.78rem;
 	}
 	.msg {
 		flex: 1;
-		min-width: 12rem;
-		font-size: 0.88rem;
+		min-width: 0;
+		font-size: 0.9rem;
+		overflow-wrap: anywhere;
 	}
 	.tag {
 		padding: 0 0.4rem;
@@ -857,8 +986,39 @@
 		.wide {
 			padding-inline: 1rem;
 		}
+		/* Branch, then where it stands, then the ways to sync across the width. */
+		.branch-pick {
+			flex: 1;
+			min-width: 0;
+		}
+		.branch-pick select {
+			flex: 1;
+			min-width: 0;
+		}
 		.remote {
+			width: 100%;
 			margin-left: 0;
+		}
+		.standing {
+			width: 100%;
+		}
+		.ways {
+			width: 100%;
+		}
+		.sync {
+			flex: 1;
+		}
+		.commit .hint {
+			width: 100%;
+		}
+		.commit .btn {
+			flex: 1;
+		}
+		.keys {
+			display: none;
+		}
+		.history .meta {
+			width: 100%;
 		}
 		.ln {
 			grid-template-columns: 2.2rem 1rem 1fr;
@@ -868,6 +1028,14 @@
 		}
 		.files {
 			margin-inline: -0.4rem;
+		}
+	}
+	@media (pointer: coarse) {
+		.bar .btn,
+		.commit .btn,
+		.bar select,
+		.new-branch .input {
+			height: 2.75rem;
 		}
 	}
 </style>

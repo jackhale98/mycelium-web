@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeText } from './merge';
+import { mergeText, takeChoices } from './merge';
 
 describe('mergeText', () => {
 	it('merges edits to different lines', () => {
@@ -39,5 +39,20 @@ describe('adjacent edits', () => {
 
 	it('still conflicts when insertions meet', () => {
 		expect(mergeText('a\nb\n', 'a\nours\nb\n', 'a\ntheirs\nb\n').clean).toBe(false);
+	});
+});
+
+describe('choices for conflicts', () => {
+	const { hunks } = mergeText('a\nm\nb\nn\nc', 'a1\nm\nb\nn\nc1', 'a2\nm\nb2\nn\nc2');
+
+	it('are made one by one, the rest merged', () => {
+		expect(takeChoices(hunks, ['theirs', 'ours'])).toBe('a2\nm\nb2\nn\nc1');
+		expect(takeChoices(hunks, ['both', 'both'])).toBe('a1\na2\nm\nb2\nn\nc1\nc2');
+		// Written by hand, without a line ending: what follows is still a line of its own.
+		expect(takeChoices(hunks, [{ text: 'mine' }, { text: '' }])).toBe('mine\nm\nb2\nn\n');
+	});
+
+	it('are never assumed', () => {
+		expect(() => takeChoices(hunks, ['ours'])).toThrow('no choice');
 	});
 });

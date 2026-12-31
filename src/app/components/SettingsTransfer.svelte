@@ -65,8 +65,9 @@
 </script>
 
 <p class="hint">
-	Move your TODO keywords, capture templates, agenda views, vault layout and appearance between
-	vaults and devices. Tokens, the repository address and your commit name are never included.
+	Move your TODO keywords, capture templates, agenda views, favorites, vault layout and appearance
+	between vaults and devices. Tokens, the repository address and your commit name are never
+	included.
 </p>
 <div class="row">
 	<button type="button" class="btn small" onclick={download}
@@ -151,8 +152,10 @@
 	.check input {
 		accent-color: var(--accent);
 	}
+	.saved:empty {
+		display: none;
+	}
 	.saved {
-		min-height: 1rem;
 		margin: 0;
 		color: var(--accent);
 		font-size: 0.84rem;

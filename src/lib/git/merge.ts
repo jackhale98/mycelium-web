@@ -77,12 +77,39 @@ export function mergeText(base: string, ours: string, theirs: string): MergeResu
 /** What was chosen for a file in the conflict resolver, and the two versions it was chosen from. */
 export type Resolution =
 	| { text: string; ours: string; theirs: string }
-	/** A file that isn't text: one side whole. `ours` and `theirs` are its contents' ids. */
+	/** A file that isn't text, or is gone on one side: one side whole. `ours` and `theirs` are its contents' ids. */
 	| { pick: 'ours' | 'theirs'; ours: string; theirs: string };
 
-/** The file with one side taken where both changed the same lines, and everything else merged. */
-export function takeSide(hunks: MergeHunk[], side: 'ours' | 'theirs'): string {
-	return hunks.map((h) => (h.conflict ? h.conflict[side] : (h.ok ?? ''))).join('');
+/** What to keep where both sides changed the same lines; `text` is written by hand. */
+export type HunkChoice = 'ours' | 'theirs' | 'both' | { text: string };
+
+/** Both versions, one after the other. */
+export function bothSides({ ours, theirs }: NonNullable<MergeHunk['conflict']>): string {
+	return ours + (ours && theirs && !ours.endsWith('\n') ? '\n' : '') + theirs;
+}
+
+/** The file with a choice made for each conflict, in order, and everything else merged. */
+export function takeChoices(hunks: MergeHunk[], choices: readonly HunkChoice[]): string {
+	let at = 0;
+	let out = '';
+	hunks.forEach(({ ok, conflict }, i) => {
+		if (!conflict) {
+			out += ok ?? '';
+			return;
+		}
+		const choice = choices[at++];
+		if (choice === undefined) throw new Error('A conflict has no choice');
+		let text =
+			typeof choice === 'object'
+				? choice.text
+				: choice === 'both'
+					? bothSides(conflict)
+					: conflict[choice];
+		// What follows starts on a line of its own, however this was written.
+		if (text && !text.endsWith('\n') && i < hunks.length - 1) text += '\n';
+		out += text;
+	});
+	return out;
 }
 
 /**

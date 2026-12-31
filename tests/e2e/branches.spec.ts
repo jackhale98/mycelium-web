@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { buildGraph } from '$lib/vault/graph';
 import { Vault } from '$lib/vault/vault';
+import AxeBuilder from '@axe-core/playwright';
 import { more } from '../support/more';
 import { startGitServer, type GitServer } from '../support/git-server';
 
@@ -171,7 +172,7 @@ test('a second tab follows the branch', async ({ page, context }) => {
 	await expect(page.getByRole('button', { name: 'Edit here' })).toBeVisible();
 	await switchTo(two, 'trip');
 	await expect.poll(() => graph(page)).toEqual(expected('trip'));
-	await expect(page.getByTitle('Review changes and commit')).toHaveText('trip');
+	await expect(page.locator('.sidebar a[href="#/changes"]', { hasText: 'trip' })).toHaveCount(1);
 });
 
 test('typing while the branch changes ends up on the new branch’s text', async ({ page }) => {
@@ -241,7 +242,7 @@ test('a picture that comes with a pull shows up', async ({ page, isMobile }) => 
 	for (const w of [20, 40]) {
 		push('main', { 'notes/pic.svg': svg(w) });
 		// (From the sidebar, staying on the note.)
-		await page.getByRole('button', { name: 'Pull from origin' }).click();
+		await page.getByRole('button', { name: 'Sync with origin' }).click();
 		await expect(page.getByText('Pulled 1 file')).toBeVisible();
 		await expect.poll(width).toBe(w);
 	}
@@ -310,4 +311,118 @@ test('resyncing the database puts it right', async ({ page }) => {
 	await panel.getByText('1 link leads to notes that aren’t here').click();
 	await expect(panel.getByText(/→ Gone/)).toBeVisible();
 	expect(await graph(page)).toEqual(expected('main'));
+});
+
+/** Type at the end of a note. */
+async function append(page: Page, id: string, text: string) {
+	await page.goto(`app#/node/${id}`);
+	await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+	const editor = page.locator('.cm-content');
+	await editor.click();
+	await page.keyboard.press('Control+End');
+	await page.keyboard.type(text);
+	await expect(editor).toContainText(text.trim());
+	await page.getByRole('button', { name: 'Read', exact: true }).first().click();
+	await expect(page.locator('main')).toContainText(text.trim());
+}
+
+test('conflicts are settled one by one, can wait, and a sync then goes on to push', async ({
+	page,
+}) => {
+	test.setTimeout(60_000);
+	await clone(page);
+	const theirs = (path: keyof typeof MAIN) => `${MAIN[path].trimEnd()}\nFrom the laptop.\n`;
+	push('main', {
+		'notes/a.org': theirs('notes/a.org'),
+		'notes/b.org': theirs('notes/b.org'),
+		'notes/c.org': theirs('notes/c.org'),
+		'notes/d.org': null,
+	});
+	for (const id of ['a', 'b', 'c', 'd']) await append(page, id, `Phone ${id}.`);
+
+	await page.goto('app#/changes');
+	await expect(page.getByText('All 4 files')).toBeVisible();
+	await page.getByLabel('Commit message').fill('From the phone');
+	await page.getByRole('button', { name: 'Commit and sync' }).click();
+	const dialog = page.getByRole('dialog', { name: 'Choose what to keep' });
+	await expect(dialog).toContainText('0 of 4 decided', { timeout: 15_000 });
+	const merge = dialog.getByRole('button', { name: 'Merge' });
+	await expect(merge).toBeDisabled();
+	const file = (name: string) => dialog.getByRole('region', { name, exact: true });
+	await file('Alpha').getByRole('radio', { name: 'Keep both' }).click();
+	await expect(file('Alpha')).toContainText('Under “Log”');
+
+	// It can wait: nothing is merged, and what was chosen is still chosen.
+	await dialog.getByRole('button', { name: 'Decide later' }).click();
+	await expect(dialog).toBeHidden();
+	await expect(page.getByText('4 files were changed here and on origin')).toBeVisible();
+	await page.getByRole('button', { name: 'Resolve…' }).click();
+	await expect(dialog).toContainText('1 of 4 decided');
+	const { violations } = await new AxeBuilder({ page }).include('dialog[open]').analyze();
+	expect(violations).toEqual([]);
+
+	await file('Beta').getByRole('radio', { name: 'Use theirs' }).click();
+	await file('Gamma').getByRole('radio', { name: 'Edit' }).click();
+	const text = file('Gamma').getByRole('textbox', { name: 'Text to keep' });
+	await expect(text).toHaveValue(/Phone c\.[^]*From the laptop\./);
+	await text.fill('[[file:pic.svg]]\nBy hand.');
+	await expect(file('Delta')).toContainText('Deleted on origin, and changed here');
+	await file('Delta').getByRole('radio', { name: 'Keep the file' }).click();
+	await expect(dialog).toContainText('4 of 4 decided');
+	await merge.click();
+	await expect(page.getByText(/Merged \d files? · Pushed 2 commits/)).toBeVisible({
+		timeout: 15_000,
+	});
+	await expect(page.getByRole('button', { name: 'Resolve…' })).toHaveCount(0);
+
+	git('fetch', '-q');
+	const now = (path: string) => git('show', `origin/main:notes/${path}`);
+	expect(now('a.org')).toMatch(/First day\.\s*Phone a\.\n[^]*From the laptop\.$/);
+	expect(now('b.org')).toContain('From the laptop.');
+	expect(now('b.org')).not.toContain('Phone b.');
+	expect(now('c.org')).toMatch(/\[\[file:pic\.svg\]\]\nBy hand\.$/);
+	expect(now('d.org')).toContain('Phone d.');
+	expect(await graph(page)).toEqual(expected('main'));
+});
+
+test('an edit not committed holds up a pull of the same note, and says what to do', async ({
+	page,
+}) => {
+	test.setTimeout(60_000);
+	await clone(page);
+	push('main', { 'notes/d.org': `${MAIN['notes/d.org'].trimEnd()}\nLaptop.\n` });
+	await append(page, 'd', 'Phone.');
+	const menu = page.getByRole('button', { name: /Menu$/ }).last();
+	if (await menu.isVisible()) await menu.click();
+	await page.getByRole('button', { name: 'Sync with origin' }).click();
+	const said = page.getByRole('alert').filter({ hasText: 'Delta also changed on origin' });
+	await expect(said).toBeVisible();
+	await said.getByRole('link', { name: 'Review changes' }).click();
+	await expect(page.getByRole('heading', { level: 1, name: 'Changes' })).toBeVisible();
+	await expect(page.getByLabel('Commit message')).toBeVisible();
+});
+
+test('a favorite another branch doesn’t have comes back with the branch that does', async ({
+	page,
+}) => {
+	test.setTimeout(60_000);
+	push('trip', TRIP);
+	await clone(page);
+	const star = page.getByRole('button', { name: 'Favorite', exact: true }).first();
+	for (const id of ['c', 'd']) {
+		await page.goto(`app#/node/${id}`);
+		await expect(star).toHaveAttribute('aria-pressed', 'false');
+		await star.click();
+		await expect(star).toHaveAttribute('aria-pressed', 'true');
+	}
+	const home = page.getByRole('navigation', { name: 'Favorites' }).getByRole('link');
+	// Gamma moved to another folder there, and Delta is gone.
+	await switchTo(page, 'trip');
+	await page.goto('app#/');
+	await expect(home).toHaveText(['Gamma']);
+	await home.click();
+	await expect(page.getByRole('heading', { level: 1, name: 'Gamma' })).toBeVisible();
+	await switchTo(page, 'main');
+	await page.goto('app#/');
+	await expect(home).toHaveText(['Gamma', 'Delta']);
 });

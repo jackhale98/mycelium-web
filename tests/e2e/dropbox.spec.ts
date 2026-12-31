@@ -213,7 +213,7 @@ test('changes made elsewhere come in, and overlapping edits ask which to keep', 
 	await page.getByRole('button', { name: 'Capture', exact: true }).click();
 	dbx.put(`/Notes/daily/${today}.org`, daily('- From the laptop\n'));
 
-	const dialog = page.getByRole('dialog', { name: 'Both sides changed the same lines' });
+	const dialog = page.getByRole('dialog', { name: 'Choose what to keep' });
 	await expect(dialog).toBeVisible({ timeout: 15_000 });
 	await expect(dialog.getByText('From the laptop')).toBeVisible();
 	await dialog.getByRole('radio', { name: 'Use theirs' }).click();

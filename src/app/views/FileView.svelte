@@ -3,6 +3,7 @@
 	// aliases, but still readable and editable (an inbox, a capture target).
 	import type { OrgNode } from 'uniorg';
 	import { editorHasPopup } from '../actions/keys';
+	import StarButton from '../components/StarButton.svelte';
 	import Icon from '../components/Icon.svelte';
 	import OrgEditor from '../editor/OrgEditor.svelte';
 	import Blocks from '../org/OrgBlocks.svelte';
@@ -172,6 +173,7 @@
 	<article class="file" aria-labelledby="file-title" bind:this={article}>
 		<header>
 			<div class="toolbar">
+				<StarButton {path} node={node ?? null} />
 				{#if !pane.editing && (tally.done > 0 || app.hideDone)}
 					<button
 						type="button"

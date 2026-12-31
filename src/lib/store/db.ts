@@ -60,6 +60,8 @@ export interface VaultRecord {
 	captureTemplates?: CaptureTemplate[] | undefined;
 	/** Named agenda filters (an encoded filter query each), shown as chips on the agenda. */
 	agendaViews?: SavedAgendaView[];
+	/** Starred notes and files, in the order they're shown. */
+	favorites?: Favorite[];
 	/** Notes never suggested as links (their ids). */
 	mentionIgnore?: string[];
 	/** org-stuck-projects: what a project is (a match string) and the keywords that keep it moving. */
@@ -71,6 +73,13 @@ export interface VaultRecord {
 	 */
 	kind?: 'git' | 'folder' | 'cloud';
 	cloud?: CloudState;
+}
+
+export interface Favorite {
+	/** `id:` and the note's ID (wherever it moves), or `file:` and the path of a file without one. */
+	key: string;
+	/** Its last known title, for when it isn't there (on another branch, say). */
+	title: string;
 }
 
 export type CloudService = 'dropbox' | 'onedrive' | 'webdav';

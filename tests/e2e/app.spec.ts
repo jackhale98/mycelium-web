@@ -58,7 +58,7 @@ test('toggling a checkbox updates the progress cookie', async ({ page, isMobile 
 	await expect(page.getByRole('region', { name: /Diff of .*mycelium_web\.org$/ })).toContainText(
 		'[X] Git sync through a stateless worker',
 	);
-	if (!isMobile) await expect(page.getByLabel('1 uncommitted')).toBeVisible();
+	if (!isMobile) await expect(page.getByRole('link', { name: 'Changes 1' })).toBeVisible();
 });
 
 test('completing a task stamps CLOSED', async ({ page, isMobile }) => {
@@ -1139,7 +1139,9 @@ test('switching between reading and editing keeps your place', async ({ page }) 
 	// Click the toolbar button in place (a normal click would scroll it into view first).
 	const toggle = () =>
 		page.evaluate(() =>
-			document.querySelector<HTMLElement>('.toolbar:not(.floating) [aria-pressed]')!.click(),
+			document
+				.querySelector<HTMLElement>('.toolbar:not(.floating) [aria-pressed]:not(.star)')!
+				.click(),
 		);
 	const top = (text: string) =>
 		page.evaluate((text) => {

@@ -321,7 +321,12 @@
 		role={app.sync.kind === 'error' ? 'alert' : 'status'}
 	>
 		<Icon name={app.sync.kind === 'error' ? 'alert' : 'check'} size={16} />
-		<span>{app.sync.message}</span>
+		<span
+			>{app.sync.message}
+			{#if app.sync.kind === 'error' && app.sync.review}
+				<a href={href.changes()} onclick={() => app.dismissSync()}>Review changes</a>
+			{/if}</span
+		>
 		<button type="button" aria-label="Dismiss" onclick={() => app.dismissSync()}
 			><Icon name="close" size={14} /></button
 		>

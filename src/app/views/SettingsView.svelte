@@ -7,7 +7,6 @@
 	import ResyncPanel from '../components/ResyncPanel.svelte';
 	import StuckEditor from '../components/StuckEditor.svelte';
 	import { serviceLabel } from '$lib/sync/services';
-	import type { CommitSummary } from '$lib/git/repo';
 	import { PROVIDERS } from '$lib/git/providers';
 	import Icon from '../components/Icon.svelte';
 	import CaptureTemplatesEditor from '../components/CaptureTemplatesEditor.svelte';
@@ -50,19 +49,10 @@
 		({ roamDir, dailyDir, dailyFormat } = JSON.parse(layoutNow) as typeof app.layout);
 	});
 	let imageDir = $state(app.imageDir);
-	let saved = $state<string | null>(null);
-	let history = $state<CommitSummary[] | null>(null);
 
-	$effect(() => {
-		const ws = app.workspace;
-		if (!ws) return;
-		void app.unsynced;
-		ws.repo.log(15).then((h) => (history = h));
-	});
-
+	/** Said where every message is: Save can be far down the page. */
 	function flash(message: string) {
-		saved = message;
-		setTimeout(() => (saved = null), 2500);
+		if (app.sync.kind !== 'busy') app.sync = { kind: 'done', message };
 	}
 
 	async function saveConnection(e: SubmitEvent) {
@@ -99,9 +89,6 @@
 		{ value: 'dark', label: 'Dark' },
 	];
 
-	const date = (t: number) =>
-		new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
 	$effect(() => {
 		document.title = 'Settings · Mycelium';
 	});
@@ -113,8 +100,6 @@
 		{vault ? `For ${vault.name}.` : 'You are using the demo vault.'}
 		<a href={href.vaults()}>Manage vaults</a>
 	</p>
-	<p class="saved" role="status" aria-live="polite">{saved ?? ''}</p>
-
 	<nav class="tabs" aria-label="Settings sections">
 		{#each TABS as t (t.id)}
 			<a
@@ -127,15 +112,18 @@
 	{#if current === 'appearance'}
 		<section class="panel stack" aria-labelledby="appearance-h">
 			<h2 id="appearance-h">Appearance</h2>
-			<div class="segmented" role="radiogroup" aria-label="Theme">
-				{#each themes as t (t.value)}
-					<button
-						type="button"
-						role="radio"
-						aria-checked={app.theme === t.value}
-						onclick={() => app.setTheme(t.value)}>{t.label}</button
-					>
-				{/each}
+			<div class="field">
+				<span class="label" id="th-label">Theme</span>
+				<div class="segmented" role="radiogroup" aria-labelledby="th-label">
+					{#each themes as t (t.value)}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={app.theme === t.value}
+							onclick={() => app.setTheme(t.value)}>{t.label}</button
+						>
+					{/each}
+				</div>
 			</div>
 			<div class="field">
 				<span class="label" id="ts-label">Text size</span>
@@ -150,7 +138,7 @@
 					{/each}
 				</div>
 				<p class="preview">
-					The quick brown fox links two notes. <span class="hint"
+					The quick brown fox links two notes. <span class="hint keys"
 						>Ctrl/⌘ + Alt + = / − / 0 also change it.</span
 					>
 				</p>
@@ -536,37 +524,27 @@
 				<form class="panel stack" onsubmit={saveConnection} aria-labelledby="conn-h">
 					<h2 id="conn-h">Repository</h2>
 					<dl class="facts">
-						<dt>Remote</dt>
-						<dd><code>{vault.url}</code></dd>
-						<dt>Host</dt>
-						<dd>{PROVIDERS[vault.provider].name}</dd>
+						{#if vault.url}
+							<dt>Remote</dt>
+							<dd><code>{vault.url.replace(/^https:\/\//, '').replace(/\.git$/, '')}</code></dd>
+							<dt>Access</dt>
+							<dd>
+								{vault.credentials?.oauth
+									? `Signed in with ${PROVIDERS[vault.provider].name}`
+									: vault.credentials
+										? 'Token saved in this browser'
+										: 'Read-only (no token)'}
+							</dd>
+						{:else}
+							<dt>Remote</dt>
+							<dd>None: commits stay in this browser</dd>
+						{/if}
 						<dt>Branch</dt>
-						<dd><Icon name="branch" size={14} /> {vault.branch ?? 'default'}</dd>
-						<dt>Access</dt>
-						<dd>{vault.credentials ? 'Token saved in this browser' : 'Read-only (no token)'}</dd>
+						<dd>
+							<Icon name="branch" size={14} />
+							{app.git.branch} · <a href={href.changes()}>Changes and history</a>
+						</dd>
 					</dl>
-					<div class="field">
-						<label for="s-token"
-							>{vault.credentials ? 'Replace access token' : 'Add an access token'}</label
-						>
-						<input
-							id="s-token"
-							class="input"
-							type="password"
-							bind:value={token}
-							autocomplete="off"
-						/>
-					</div>
-					<div class="field">
-						<label for="s-proxy">Sync proxy</label>
-						<input
-							id="s-proxy"
-							class="input"
-							bind:value={proxy}
-							autocapitalize="off"
-							spellcheck="false"
-						/>
-					</div>
 					<div class="row two">
 						<div class="field">
 							<label for="s-an">Commit name</label><input
@@ -584,12 +562,43 @@
 							/>
 						</div>
 					</div>
+					{#if vault.url}
+						<details class="more">
+							<summary>Access token and sync proxy</summary>
+							<div class="field">
+								<label for="s-token"
+									>{vault.credentials ? 'Replace access token' : 'Add an access token'}</label
+								>
+								<input
+									id="s-token"
+									class="input"
+									type="password"
+									bind:value={token}
+									placeholder={vault.credentials ? 'Leave empty to keep the one you have' : ''}
+									autocomplete="off"
+								/>
+							</div>
+							<div class="field">
+								<label for="s-proxy">Sync proxy</label>
+								<input
+									id="s-proxy"
+									class="input"
+									bind:value={proxy}
+									autocapitalize="off"
+									spellcheck="false"
+								/>
+								<p class="hint">
+									Browsers can’t talk to most git hosts directly: requests go through this address.
+								</p>
+							</div>
+						</details>
+					{/if}
 					<div class="row"><button class="btn primary" type="submit">Save</button></div>
 				</form>
 			{/if}
 
 			<form class="panel stack" onsubmit={saveLayout} aria-labelledby="layout-h">
-				<h2 id="layout-h">Vault layout</h2>
+				<h2 id="layout-h">Where things are</h2>
 				<div class="row two">
 					<div class="field">
 						<label for="s-roam">org-roam directory</label>
@@ -615,34 +624,10 @@
 					</p>
 				</div>
 
-				<div class="row"><button class="btn primary" type="submit">Save and re-index</button></div>
+				<div class="row"><button class="btn primary" type="submit">Save layout</button></div>
 			</form>
 
 			{#key vault.id}<ResyncPanel />{/key}
-
-			{#if !vault.cloud && vault.kind !== 'folder'}
-				<section class="panel" aria-labelledby="history-h">
-					<h2 id="history-h">Recent history</h2>
-					{#if history === null}
-						<p class="hint">Loading…</p>
-					{:else if history.length === 0}
-						<p class="hint">No commits yet.</p>
-					{:else}
-						<ol class="history">
-							{#each history as c, i (c.oid)}
-								<li>
-									<span class="msg">{c.message}</span>
-									<span class="meta"
-										>{c.author.name} · {date(c.author.timestamp)} ·
-										<code>{c.oid.slice(0, 7)}</code>{#if i < app.unsynced}
-											· <span class="local">not synced</span>{/if}</span
-									>
-								</li>
-							{/each}
-						</ol>
-					{/if}
-				</section>
-			{/if}
 
 			<section class="panel stack" aria-labelledby="danger-h">
 				<h2 id="danger-h">Remove from this browser</h2>
@@ -738,7 +723,8 @@
 	.settings :global(.panel.stack) {
 		gap: 1.1rem;
 	}
-	.settings :global(.panel.stack > :not(h2, .hint, .check, .saved-note) + :not(.hint)),
+	.settings
+		:global(.panel.stack > :not(h2, .hint, .check, .saved, .notice) + :not(.hint, .btn, .saved)),
 	.settings :global(.panel.stack > .hint + :is(.field, fieldset, .two, .hours, .swipe-picks)) {
 		padding-top: 1.1rem;
 		border-top: 1px solid var(--border);
@@ -750,10 +736,58 @@
 		font-size: 0.9rem;
 		font-weight: 650;
 	}
+	/* Choices as wide as they need, or sharing a phone's width evenly. */
+	.field .segmented {
+		align-self: flex-start;
+	}
+	.settings :global(.panel.stack > .btn) {
+		align-self: flex-start;
+	}
+	.more summary {
+		color: var(--text-2);
+		font-size: 0.88rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.more .field {
+		margin-top: 1rem;
+	}
+	.facts a {
+		color: var(--link);
+	}
 	@media (max-width: 720px) {
 		.settings :global(.panel) {
 			padding: 1.15rem;
 		}
+		.settings :global(.panel + .panel) {
+			margin-top: 1.1rem;
+		}
+		/* Two rows of them would keep too much of a phone's screen. */
+		.settings .tabs {
+			position: static;
+		}
+		.field .segmented {
+			align-self: stretch;
+		}
+		.field .segmented button {
+			flex: 1 1 auto;
+			justify-content: center;
+			padding: 0 0.3rem;
+			white-space: nowrap;
+		}
+	}
+	@media (pointer: coarse) {
+		.keys {
+			display: none !important;
+		}
+		.field .segmented button {
+			height: 2.5rem;
+		}
+		.more summary {
+			padding-block: 0.6rem;
+		}
+	}
+	@media (max-width: 720px) {
 		.tabs a {
 			padding: 0 0.75rem;
 		}
@@ -807,13 +841,6 @@
 	}
 	.lede a {
 		color: var(--link);
-	}
-	.saved {
-		min-height: 1.2rem;
-		margin: -1.25rem 0 0.75rem;
-		color: var(--accent);
-		font-size: 0.85rem;
-		font-weight: 600;
 	}
 	h2 {
 		margin: 0;
@@ -869,32 +896,6 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		align-items: start;
-	}
-	.history {
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-	.history li {
-		display: flex;
-		flex-direction: column;
-		padding: 0.6rem 0;
-		border-bottom: 1px solid var(--border);
-	}
-	.history li:last-child {
-		border-bottom: 0;
-	}
-	.msg {
-		font-size: 0.9rem;
-		font-weight: 550;
-	}
-	.meta {
-		color: var(--text-muted);
-		font-size: 0.76rem;
-	}
-	.local {
-		color: var(--todo);
-		font-weight: 600;
 	}
 	@media (max-width: 560px) {
 		.two {

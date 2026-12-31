@@ -4,7 +4,6 @@
 	import Icon from './Icon.svelte';
 
 	const busy = $derived(app.sync.kind === 'busy');
-	const changes = $derived(app.git.changes.length);
 	const dbx = $derived(app.cloudSync);
 	const serviceName = $derived(app.cloud?.service.name ?? '');
 	const dbxLabel = $derived(
@@ -51,38 +50,31 @@
 	</div>
 {:else}
 	<div class="git">
-		<a class="branch" href={href.changes()} title="Review changes and commit">
-			<Icon name="branch" size={14} />
-			<span class="name">{app.git.branch}</span>
-			{#if changes}<span class="pill dirty" aria-label={`${changes} uncommitted`}>{changes}</span
-				>{/if}
+		<a class="branch" href={href.changes()} title="Review changes, switch branch">
+			<Icon name="branch" size={14} /><span class="name">{app.git.branch}</span>
 		</a>
 		{#if app.git.hasRemote}
 			<span class="counts" role="status" aria-live="polite">
-				{#if busy}{app.sync.kind === 'busy' ? app.sync.phase : ''}…{:else}
-					<span title="Commits to pull">↓{app.git.behind}</span>
-					<span title="Commits to push">↑{app.git.ahead}</span>
+				{#if app.sync.kind === 'busy'}{app.sync.phase}…{:else}
+					{#if app.git.behind}<span title="Commits to pull"
+							>↓{app.git.behind}<span class="sr-only"> to pull</span></span
+						>{/if}
+					{#if app.git.ahead}<span title="Commits to push"
+							>↑{app.git.ahead}<span class="sr-only"> to push</span></span
+						>{/if}
 				{/if}
 			</span>
 			<button
 				type="button"
 				class="icon-btn"
-				aria-label="Pull from origin"
-				title="Pull (fetch and merge)"
+				class:ready={app.git.ahead + app.git.behind > 0}
+				aria-label="Sync with origin"
+				title="Sync: pull, then push your commits"
 				disabled={busy}
-				onclick={() => app.pull()}><Icon name="download" size={15} /></button
-			>
-			<button
-				type="button"
-				class="icon-btn"
-				class:ready={app.git.ahead > 0}
-				aria-label="Push to origin"
-				title="Push commits"
-				disabled={busy}
-				onclick={() => app.push()}><Icon name="upload" size={15} /></button
+				onclick={() => app.syncRemote()}><Icon name="sync" size={15} /></button
 			>
 		{:else}
-			<span class="counts">local only</span>
+			<span class="counts">on this device</span>
 		{/if}
 	</div>
 {/if}
@@ -118,18 +110,6 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.pill {
-		padding: 0 0.4rem;
-		border-radius: 999px;
-		font-family: var(--font-ui);
-		font-size: 0.68rem;
-		font-weight: 700;
-		line-height: 1.35rem;
-	}
-	.dirty {
-		background: var(--todo-soft);
-		color: var(--todo);
-	}
 	.counts {
 		display: flex;
 		gap: 0.35rem;
@@ -160,5 +140,18 @@
 	}
 	.icon-btn:disabled {
 		opacity: 0.5;
+	}
+	@media (max-width: 960px) {
+		.branch {
+			min-height: 2.75rem;
+			font-size: 0.84rem;
+		}
+		.counts {
+			font-size: 0.8rem;
+		}
+		.icon-btn {
+			width: 2.75rem;
+			height: 2.75rem;
+		}
 	}
 </style>

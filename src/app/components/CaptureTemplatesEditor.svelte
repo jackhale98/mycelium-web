@@ -17,6 +17,14 @@
 	let list = $state<CaptureTemplate[]>(clone(app.captureTemplates));
 	let message = $state<string | null>(null);
 
+	/** Templates open for editing: closed, the list says what each is and where it goes. */
+	let open = $state<Set<string>>(new Set());
+	function toggle(id: string) {
+		const next = new Set(open);
+		if (!next.delete(id)) next.add(id);
+		open = next;
+	}
+
 	const TYPES: { value: CaptureType; label: string }[] = [
 		{ value: 'entry', label: 'Heading (entry)' },
 		{ value: 'item', label: 'List item' },
@@ -81,8 +89,10 @@
 	function add() {
 		const used = new Set(list.map((t) => t.key));
 		const key = [...'abcdefghijklmopqsuvwxyz'].find((k) => !used.has(k)) ?? '';
+		const id = crypto.randomUUID();
+		open = new Set(open).add(id);
 		list.push({
-			id: crypto.randomUUID(),
+			id,
 			key,
 			name: 'New template',
 			type: 'entry',
@@ -124,13 +134,10 @@
 </script>
 
 <p class="hint">
-	Like <code>org-capture-templates</code>. The first template is the home page's quick capture; all
-	of them open from the capture sheet (swipe up on the search button, or <kbd>Ctrl</kbd>/<kbd>⌘</kbd
-	>
-	+ <kbd>Alt</kbd> + <kbd>C</kbd>). Escapes: <code>%?</code> your text, <code>%U</code>
-	<code>%u</code> <code>%T</code> <code>%t</code> timestamps, <code>%&lt;%H:%M&gt;</code>,
-	<code>%^&#123;Prompt&#125;</code>, <code>%^&#123;Pick|a|b&#125;</code>, <code>%^t</code>
-	<code>%^T</code> dates, <code>%^g</code> tags, <code>%a</code> link to the open note.
+	Like <code>org-capture-templates</code>. The first is the home page's quick capture; all of them
+	are on the capture sheet (swipe up on the search button<span class="keys"
+		>, or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Alt</kbd> + <kbd>C</kbd></span
+	>).
 </p>
 
 <datalist id="cte-files"
@@ -140,96 +147,134 @@
 <ol class="list">
 	{#each list as t, i (t.id)}
 		<li class="tpl">
-			<div class="row">
-				<label class="key"
-					><span>Key</span><input bind:value={t.key} maxlength="1" autocapitalize="off" /></label
-				>
-				<label class="name"><span>Name</span><input bind:value={t.name} /></label>
-				<div class="order">
-					<button
-						type="button"
-						class="icon"
-						aria-label={`Move ${t.name} up`}
-						disabled={i === 0}
-						onclick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button
-					>
-					<button
-						type="button"
-						class="icon"
-						aria-label={`Move ${t.name} down`}
-						disabled={i === list.length - 1}
-						onclick={() => move(i, 1)}><Icon name="chevronDown" size={14} /></button
-					>
-					<button
-						type="button"
-						class="icon"
-						aria-label={`Delete ${t.name}`}
-						onclick={() => list.splice(i, 1)}><Icon name="trash" size={14} /></button
-					>
-				</div>
-			</div>
-			<div class="row">
-				<label
-					><span>Type</span>
-					<select bind:value={t.type}>
-						{#each TYPES as ty (ty.value)}<option value={ty.value}>{ty.label}</option>{/each}
-					</select>
-				</label>
-				<label
-					><span>Into</span>
-					<select value={t.target.kind} onchange={(e) => setTarget(t, e.currentTarget.value)}>
-						<option value="daily">Today's daily note</option>
-						<option value="file">A file</option>
-						<option value="node">A new note</option>
-					</select>
-				</label>
-				{#if t.target.kind === 'file'}
-					<label class="grow"
-						><span>File (in your notes folder)</span><input
-							bind:value={t.target.path}
-							list="cte-files"
-							autocapitalize="off"
-						/></label
-					>
-				{/if}
-				{#if t.target.kind !== 'node'}
-					<label class="grow"
-						><span>Under heading</span><input
-							value={t.target.heading ?? ''}
-							placeholder="(top level)"
-							oninput={(e) => {
-								if (t.target.kind !== 'node') t.target.heading = e.currentTarget.value;
-							}}
-						/></label
-					>
-				{/if}
-			</div>
-			<label class="template"
-				><span>Template</span><textarea
-					bind:value={t.template}
-					rows={Math.min(6, t.template.split('\n').length + 1)}
-					spellcheck="false"
-					autocapitalize="off"></textarea></label
+			<button
+				type="button"
+				class="head"
+				aria-expanded={open.has(t.id)}
+				aria-controls={`tpl-${t.id}`}
+				onclick={() => toggle(t.id)}
 			>
-			{#if t.type === 'entry' && t.target.kind !== 'node'}
-				<label class="check"
-					><input
-						type="checkbox"
-						checked={!!t.parse}
-						onchange={(e) => (t.parse = e.currentTarget.checked)}
-					/> Understand dates, times, repeats, #tags, !priority and ~effort in the text</label
+				<kbd>{t.key || '?'}</kbd>
+				<span class="sum"
+					><span class="title">{t.name || 'Untitled'}</span><span class="where"
+						>{TYPES.find((ty) => ty.value === t.type)?.label} → {describeTarget(t.target)}</span
+					></span
 				>
-				<label class="check"
-					><input
-						type="checkbox"
-						checked={!!t.prepend}
-						onchange={(e) => (t.prepend = e.currentTarget.checked)}
-					/> Add as the first entry instead of the last</label
+				<span class="chev" class:up={open.has(t.id)}><Icon name="chevronDown" size={16} /></span>
+			</button>
+			<div class="body" id={`tpl-${t.id}`} hidden={!open.has(t.id)}>
+				<div class="row">
+					<label class="key"
+						><span>Key</span><input bind:value={t.key} maxlength="1" autocapitalize="off" /></label
+					>
+					<label class="name"><span>Name</span><input bind:value={t.name} /></label>
+					<div class="order">
+						<button
+							type="button"
+							class="icon"
+							aria-label={`Move ${t.name} up`}
+							disabled={i === 0}
+							onclick={() => move(i, -1)}><Icon name="chevronUp" size={14} /></button
+						>
+						<button
+							type="button"
+							class="icon"
+							aria-label={`Move ${t.name} down`}
+							disabled={i === list.length - 1}
+							onclick={() => move(i, 1)}><Icon name="chevronDown" size={14} /></button
+						>
+						<button
+							type="button"
+							class="icon"
+							aria-label={`Delete ${t.name}`}
+							onclick={() => list.splice(i, 1)}><Icon name="trash" size={14} /></button
+						>
+					</div>
+				</div>
+				<div class="row">
+					<label
+						><span>Type</span>
+						<select bind:value={t.type}>
+							{#each TYPES as ty (ty.value)}<option value={ty.value}>{ty.label}</option>{/each}
+						</select>
+					</label>
+					<label
+						><span>Into</span>
+						<select value={t.target.kind} onchange={(e) => setTarget(t, e.currentTarget.value)}>
+							<option value="daily">Today's daily note</option>
+							<option value="file">A file</option>
+							<option value="node">A new note</option>
+						</select>
+					</label>
+					{#if t.target.kind === 'file'}
+						<label class="grow"
+							><span>File (in your notes folder)</span><input
+								bind:value={t.target.path}
+								list="cte-files"
+								autocapitalize="off"
+							/></label
+						>
+					{/if}
+					{#if t.target.kind !== 'node'}
+						<label class="grow"
+							><span>Under heading</span><input
+								value={t.target.heading ?? ''}
+								placeholder="(top level)"
+								oninput={(e) => {
+									if (t.target.kind !== 'node') t.target.heading = e.currentTarget.value;
+								}}
+							/></label
+						>
+					{/if}
+				</div>
+				<label class="template"
+					><span>Template</span><textarea
+						bind:value={t.template}
+						rows={Math.min(6, t.template.split('\n').length + 1)}
+						spellcheck="false"
+						autocapitalize="off"></textarea></label
 				>
-			{/if}
-			<div class="preview">
-				<span>Preview · into {describeTarget(t.target)}</span>
-				<pre>{preview(t)}</pre>
+				<details class="escapes">
+					<summary>What can go in a template</summary>
+					<dl>
+						<dt><code>%?</code></dt>
+						<dd>your text</dd>
+						<dt><code>%U %u %T %t</code></dt>
+						<dd>now, as a timestamp (with or without time; inactive or active)</dd>
+						<dt><code>%&lt;%H:%M&gt;</code></dt>
+						<dd>now, in a format of your own</dd>
+						<dt><code>%^&#123;Prompt&#125;</code></dt>
+						<dd>asks for some text</dd>
+						<dt><code>%^&#123;Pick|a|b&#125;</code></dt>
+						<dd>asks you to choose</dd>
+						<dt><code>%^t %^T</code></dt>
+						<dd>asks for a date, or a date and time</dd>
+						<dt><code>%^g</code></dt>
+						<dd>asks for tags</dd>
+						<dt><code>%a</code></dt>
+						<dd>a link to the open note</dd>
+					</dl>
+				</details>
+				{#if t.type === 'entry' && t.target.kind !== 'node'}
+					<label class="check"
+						><input
+							type="checkbox"
+							checked={!!t.parse}
+							onchange={(e) => (t.parse = e.currentTarget.checked)}
+						/> Understand dates, times, repeats, #tags, !priority and ~effort in the text</label
+					>
+					<label class="check"
+						><input
+							type="checkbox"
+							checked={!!t.prepend}
+							onchange={(e) => (t.prepend = e.currentTarget.checked)}
+						/> Add as the first entry instead of the last</label
+					>
+				{/if}
+				<div class="preview">
+					<span>Preview · into {describeTarget(t.target)}</span>
+					<pre>{preview(t)}</pre>
+				</div>
 			</div>
 		</li>
 	{/each}
@@ -277,12 +322,78 @@
 		list-style: none;
 	}
 	.tpl {
-		display: flex;
-		flex-direction: column;
-		gap: 0.6rem;
-		padding: 0.8rem;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-lg);
+	}
+	.head {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		width: 100%;
+		min-height: 3.4rem;
+		padding: 0.5rem 0.9rem;
+		border: 0;
+		border-radius: inherit;
+		background: none;
+		color: var(--text);
+		text-align: left;
+	}
+	.head:hover {
+		background: var(--surface-2);
+	}
+	.head kbd {
+		flex: none;
+		min-width: 1.7rem;
+		text-align: center;
+	}
+	.sum {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.title {
+		font-size: 0.92rem;
+		font-weight: 600;
+	}
+	.where {
+		overflow: hidden;
+		color: var(--text-muted);
+		font-size: 0.78rem;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.chev {
+		display: grid;
+		color: var(--text-muted);
+	}
+	.chev.up {
+		transform: rotate(180deg);
+	}
+	.body {
+		display: flex;
+		flex-direction: column;
+		gap: 0.8rem;
+		padding: 0.4rem 0.9rem 0.9rem;
+	}
+	.body[hidden] {
+		display: none;
+	}
+	.escapes {
+		color: var(--text-muted);
+		font-size: 0.8rem;
+	}
+	.escapes summary {
+		cursor: pointer;
+	}
+	.escapes dl {
+		display: grid;
+		grid-template-columns: max-content 1fr;
+		gap: 0.25rem 0.9rem;
+		margin: 0.5rem 0 0;
+	}
+	.escapes dd {
+		margin: 0;
 	}
 	.row {
 		display: flex;
@@ -395,8 +506,30 @@
 	.spacer {
 		flex: 1;
 	}
+	@media (max-width: 640px) {
+		.actions {
+			display: grid;
+			grid-template-columns: 1fr 1fr;
+		}
+		.actions .spacer {
+			display: none;
+		}
+		.actions .primary {
+			grid-column: 1 / -1;
+		}
+		.actions .btn {
+			justify-content: center;
+		}
+	}
+	.saved:empty {
+		display: none;
+	}
+	@media (pointer: coarse) {
+		.keys {
+			display: none;
+		}
+	}
 	.saved {
-		min-height: 1rem;
 		margin: 0;
 		color: var(--accent);
 		font-size: 0.84rem;

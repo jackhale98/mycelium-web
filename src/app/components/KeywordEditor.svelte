@@ -90,6 +90,24 @@
 		{ value: 'done', label: 'Green' },
 		{ value: 'neutral', label: 'Grey' },
 	];
+	/** States whose key and logging are shown for changing. */
+	let shown = $state<Set<number>>(new Set());
+	function toggle(id: number) {
+		const next = new Set(shown);
+		if (!next.delete(id)) next.add(id);
+		shown = next;
+	}
+	const LOGS = { '!': 'time', '@': 'note' } as const;
+	/** A state's key and logging, in few words. */
+	const options = (r: Row) =>
+		[
+			r.key ? `Key ${r.key}` : '',
+			r.enter ? `${LOGS[r.enter]} on enter` : '',
+			r.leave ? `${LOGS[r.leave]} on leave` : '',
+		]
+			.filter(Boolean)
+			.join(' · ') || 'Key and logging';
+
 	const LOG = [
 		{ value: '', label: 'No log' },
 		{ value: '!', label: 'Time' },
@@ -175,26 +193,15 @@
 						{#each seq[lane] as row, i (row.id)}
 							{@const tone = tones[row.name] ?? keywordTone(row.name, sequencesToConfig(sequences))}
 							<li class="state">
-								<span class={`swatch ${tone}`} aria-hidden="true">{row.name || '…'}</span>
 								<label class="name">
 									<span class="sr-only">Name</span>
 									<input
-										class="input"
+										class={`input ${tone}`}
 										bind:value={row.name}
 										oninput={() => (row.name = row.name.toUpperCase().replace(/\s/g, ''))}
 										autocapitalize="characters"
 										spellcheck="false"
 										placeholder="NAME"
-									/>
-								</label>
-								<label class="key" title="Fast-access key, as in TODO(t)">
-									<span class="sr-only">Shortcut key for {row.name}</span>
-									<input
-										class="input"
-										maxlength="1"
-										value={row.key ?? ''}
-										oninput={(e) => (row.key = e.currentTarget.value.trim() || null)}
-										placeholder="key"
 									/>
 								</label>
 								<label>
@@ -205,30 +212,6 @@
 										onchange={(e) => (tones[row.name] = e.currentTarget.value as KeywordTone)}
 									>
 										{#each TONES as t (t.value)}<option value={t.value}>{t.label}</option>{/each}
-									</select>
-								</label>
-								<label title="Log when a heading enters this state">
-									<span class="sr-only">Log on entering {row.name}</span>
-									<select
-										class="input"
-										value={row.enter ?? ''}
-										onchange={(e) =>
-											(row.enter = (e.currentTarget.value || null) as '!' | '@' | null)}
-									>
-										{#each LOG as l (l.value)}<option value={l.value}>On enter: {l.label}</option
-											>{/each}
-									</select>
-								</label>
-								<label title="Log when a heading leaves this state">
-									<span class="sr-only">Log on leaving {row.name}</span>
-									<select
-										class="input"
-										value={row.leave ?? ''}
-										onchange={(e) =>
-											(row.leave = (e.currentTarget.value || null) as '!' | '@' | null)}
-									>
-										{#each LOG as l (l.value)}<option value={l.value}>On leave: {l.label}</option
-											>{/each}
 									</select>
 								</label>
 								<span class="tools">
@@ -256,7 +239,59 @@
 									>
 								</span>
 								{#if row.orig && usage.counts.get(row.orig)}
-									<span class="uses">{usage.counts.get(row.orig)} headings</span>
+									<span class="uses"
+										>{usage.counts.get(row.orig)}
+										{usage.counts.get(row.orig) === 1 ? 'heading' : 'headings'}</span
+									>
+								{/if}
+								<button
+									type="button"
+									class="options"
+									aria-expanded={shown.has(row.id)}
+									onclick={() => toggle(row.id)}
+									>{options(row)}<span class="chev" class:up={shown.has(row.id)}
+										><Icon name="chevronDown" size={13} /></span
+									><span class="sr-only"> for {row.name}</span></button
+								>
+								{#if shown.has(row.id)}
+									<div class="extra">
+										<label class="key" title="Fast-access key, as in TODO(t)">
+											<span class="sr-only">Shortcut key for {row.name}</span>
+											<input
+												class="input"
+												maxlength="1"
+												value={row.key ?? ''}
+												oninput={(e) => (row.key = e.currentTarget.value.trim() || null)}
+												placeholder="key"
+											/>
+										</label>
+										<label title="Log when a heading enters this state">
+											<span class="sr-only">Log on entering {row.name}</span>
+											<select
+												class="input"
+												value={row.enter ?? ''}
+												onchange={(e) =>
+													(row.enter = (e.currentTarget.value || null) as '!' | '@' | null)}
+											>
+												{#each LOG as l (l.value)}<option value={l.value}
+														>On enter: {l.label.toLowerCase()}</option
+													>{/each}
+											</select>
+										</label>
+										<label title="Log when a heading leaves this state">
+											<span class="sr-only">Log on leaving {row.name}</span>
+											<select
+												class="input"
+												value={row.leave ?? ''}
+												onchange={(e) =>
+													(row.leave = (e.currentTarget.value || null) as '!' | '@' | null)}
+											>
+												{#each LOG as l (l.value)}<option value={l.value}
+														>On leave: {l.label.toLowerCase()}</option
+													>{/each}
+											</select>
+										</label>
+									</div>
 								{/if}
 							</li>
 						{/each}
@@ -434,38 +469,30 @@
 		width: 3.4rem;
 		text-align: center;
 	}
-	.swatch {
-		min-width: 4.5rem;
-		padding: 0.15rem 0.45rem;
-		border-radius: 5px;
-		font-size: 0.68rem;
-		font-weight: 700;
-		letter-spacing: 0.05em;
-		text-align: center;
-	}
-	.swatch.todo {
+	.name .input.todo {
 		background: var(--todo-soft);
 		color: var(--todo);
 	}
-	.swatch.next {
+	.name .input.next {
 		background: var(--next-soft);
 		color: var(--next);
 	}
-	.swatch.wait {
+	.name .input.wait {
 		background: var(--wait-soft);
 		color: var(--wait);
 	}
-	.swatch.done {
+	.name .input.done {
 		background: var(--done-soft);
 		color: var(--done);
 	}
-	.swatch.neutral {
-		background: var(--surface-2);
+	.name .input.neutral {
+		background: var(--surface);
 		color: var(--text-2);
 	}
 	.tools {
 		display: flex;
 		gap: 0.1rem;
+		margin-left: auto;
 	}
 	.icon {
 		display: grid;
@@ -486,6 +513,31 @@
 	.icon.danger:hover {
 		background: var(--danger-soft);
 		color: var(--danger);
+	}
+	.options {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		min-height: 1.9rem;
+		padding: 0 0.3rem;
+		border: 0;
+		border-radius: 6px;
+		background: none;
+		color: var(--text-2);
+		font-size: 0.78rem;
+		font-weight: 600;
+	}
+	.options:hover {
+		color: var(--accent);
+	}
+	.chev {
+		display: grid;
+	}
+	.extra {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+		width: 100%;
 	}
 	.up {
 		display: grid;

@@ -21,6 +21,10 @@ const source: SettingsSource = {
 	captureTemplates: DEFAULT_CAPTURE_TEMPLATES,
 	agendaViews: [{ id: 'v1', name: 'Work', query: 'tag=%2Bwork' }],
 	stuckProjects: { match: '+project/-DONE', keywords: ['NEXT'], tags: ['someday'], regexp: '' },
+	favorites: [
+		{ key: 'id:n1', title: 'Garden' },
+		{ key: 'file:roam/log.org', title: 'Log' },
+	],
 	layout: { roamDir: 'roam', dailyDir: 'daily', dailyFormat: 'YYYY-MM-DD' },
 };
 
@@ -35,6 +39,7 @@ describe('settings file', () => {
 		expect(file.workflow?.log).toEqual({ logDone: true });
 		expect(file.capture?.templates).toEqual(DEFAULT_CAPTURE_TEMPLATES);
 		expect(file.agenda?.views).toEqual(source.agendaViews);
+		expect(file.favorites).toEqual(source.favorites);
 		expect(file.agenda?.stuck).toEqual(source.stuckProjects);
 		expect(file.layout).toEqual(source.layout);
 		expect(describeSettings(file).map((s) => s.section)).toEqual([
@@ -42,6 +47,7 @@ describe('settings file', () => {
 			'workflow',
 			'capture',
 			'agenda',
+			'favorites',
 			'layout',
 		]);
 	});

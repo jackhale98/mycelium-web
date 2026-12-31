@@ -15,13 +15,14 @@ import {
 	type KeywordConfig,
 	type LogSettings,
 } from '$lib/org';
-import type { KeywordTone, SavedAgendaView } from '$lib/store/db';
+import type { Favorite, KeywordTone, SavedAgendaView } from '$lib/store/db';
 import type { DailyFormat, VaultLayout } from '$lib/vault/layout';
 
 export const SETTINGS_FORMAT = 'mycelium-settings';
 export const SETTINGS_VERSION = 1;
 
-export type SettingsSection = 'appearance' | 'workflow' | 'capture' | 'agenda' | 'layout';
+export type SettingsSection =
+	'appearance' | 'workflow' | 'capture' | 'agenda' | 'favorites' | 'layout';
 
 /** org-stuck-projects, as a vault stores it. */
 export interface StuckDefinition {
@@ -45,6 +46,7 @@ export interface SettingsFile {
 	};
 	capture?: { templates: CaptureTemplate[] };
 	agenda?: { views: SavedAgendaView[]; stuck?: StuckDefinition };
+	favorites?: Favorite[];
 	layout?: VaultLayout;
 }
 
@@ -59,6 +61,7 @@ export interface SettingsSource {
 	captureTemplates: CaptureTemplate[];
 	agendaViews?: SavedAgendaView[] | undefined;
 	stuckProjects?: StuckDefinition | undefined;
+	favorites?: Favorite[] | undefined;
 	layout: VaultLayout;
 }
 
@@ -79,6 +82,7 @@ export function exportSettings(src: SettingsSource, now = new Date()): SettingsF
 			views: src.agendaViews ?? [],
 			...(src.stuckProjects ? { stuck: src.stuckProjects } : {}),
 		},
+		...(src.favorites?.length ? { favorites: src.favorites } : {}),
 		layout: src.layout,
 	};
 }
@@ -227,6 +231,20 @@ export function parseSettings(text: string): SettingsFile {
 		}
 	}
 
+	if (raw.favorites !== undefined) {
+		if (!Array.isArray(raw.favorites)) throw new SettingsError('Favorites should be a list.');
+		const seen = new Set<string>();
+		out.favorites = raw.favorites.flatMap((v, i) => {
+			if (!isObject(v)) throw new SettingsError(`Favorite ${i + 1} isn't an object.`);
+			const key = str(v.key, `Favorite ${i + 1}'s key`);
+			if (!/^(id|file):./.test(key))
+				throw new SettingsError(`Favorite ${i + 1} is neither a note nor a file.`);
+			if (seen.has(key)) return [];
+			seen.add(key);
+			return [{ key, title: str(v.title, `Favorite ${i + 1}'s title`) }];
+		});
+	}
+
 	if (isObject(raw.layout)) {
 		const l = raw.layout;
 		const clean = (p: unknown, what: string) => {
@@ -267,6 +285,11 @@ export function describeSettings(
 		out.push({
 			section: 'agenda',
 			label: `Agenda views: ${file.agenda.views.map((v) => v.name).join(', ') || 'none'}${file.agenda.stuck ? `; stuck projects: ${file.agenda.stuck.match}` : ''}`,
+		});
+	if (file.favorites?.length)
+		out.push({
+			section: 'favorites',
+			label: `Favorites: ${file.favorites.map((f) => f.title).join(', ')}`,
 		});
 	if (file.layout)
 		out.push({

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeDav } from '../../../tests/support/fake-dav';
 import { FakeGraph } from '../../../tests/support/fake-graph';
-import { takeSide, type Resolution } from '$lib/git/merge';
+import { takeChoices, type Resolution } from '$lib/git/merge';
 import { GraphDrive } from '$lib/onedrive/api';
 import { decodeText, encodeText } from '$lib/vault/files';
 import { WebDav } from '$lib/webdav/api';
@@ -445,7 +445,10 @@ describe('syncFolder', () => {
 					[
 						'a.org',
 						{
-							text: takeSide(conflict.hunks, side),
+							text: takeChoices(
+								conflict.hunks,
+								conflict.hunks.filter((h) => h.conflict).map(() => side),
+							),
 							ours: conflict.ours,
 							theirs: conflict.theirs,
 						},

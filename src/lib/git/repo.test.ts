@@ -7,7 +7,7 @@ import http from 'isomorphic-git/http/node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startGitServer, type GitServer } from '../../../tests/support/git-server';
 import { decodeText, encodeText } from '$lib/vault/files';
-import { takeSide, type Resolution } from './merge';
+import { takeChoices, type Resolution } from './merge';
 import { GitRepo, type FileConflict, type PullResult, type RepoConfig } from './repo';
 
 let root: string;
@@ -32,9 +32,20 @@ const choose = (result: { status: string }, side: 'ours' | 'theirs'): Map<string
 	expect(result.status).toBe('conflict');
 	const { conflicts } = result as PullResult & { conflicts: FileConflict[] };
 	return new Map(
-		conflicts.map(({ path, hunks, ours, theirs, binary }) => [
+		conflicts.map(({ path, hunks, ours, theirs, binary, gone }) => [
 			path,
-			{ ...(binary ? { pick: side } : { text: takeSide(hunks, side) }), ours, theirs },
+			{
+				...(binary || gone
+					? { pick: side }
+					: {
+							text: takeChoices(
+								hunks,
+								hunks.filter((h) => h.conflict).map(() => side),
+							),
+						}),
+				ours,
+				theirs,
+			},
 		]),
 	);
 };
@@ -437,7 +448,30 @@ describe('GitRepo', () => {
 			await put(b, { 'keep.org': null });
 			await put(a, { 'keep.org': 'k3\n' });
 			await a.push();
-			expect(await b.pull()).toEqual({ status: 'unsupported-conflict', paths: ['keep.org'] });
+			// Deleted here, changed there: it's asked about, and either answer works.
+			const asked = await b.pull();
+			expect(asked).toMatchObject({
+				status: 'conflict',
+				conflicts: [
+					{ path: 'keep.org', gone: 'ours', base: 'k2\n', kept: 'k3\n', ours: '', hunks: [] },
+				],
+			});
+			expect((await b.pull(new Set(), choose(asked, 'theirs'))).status).toBe('merged');
+			expect(await b.readWorking('keep.org')).toBe('k3\n');
+			await b.push();
+			await a.pull();
+			// And the other way about, choosing the deletion.
+			await put(a, { 'keep.org': null });
+			await a.push();
+			await put(b, { 'keep.org': 'k4\n', 'deep/er/n.org': 'n2\n' });
+			const again = await b.pull();
+			expect(again).toMatchObject({ conflicts: [{ gone: 'theirs', kept: 'k4\n', theirs: '' }] });
+			expect(await b.readWorking('keep.org')).toBe('k4\n');
+			expect((await b.pull(new Set(), choose(again, 'theirs'))).status).toBe('merged');
+			expect(await b.readWorking('keep.org')).toBeNull();
+			expect((await b.files(() => true)).has('keep.org')).toBe(false);
+			await b.push();
+			server.git('moves.git', 'fsck', '--strict');
 		});
 	});
 

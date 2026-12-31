@@ -122,8 +122,15 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   random note to wander from.
 - **Git, not a sync service.** Edits autosave to the working tree; you review
   diffs (reverting a whole file or just one block of it), write commit
-  messages, and pull/push/branch when you choose (auto-commit is opt-in). Pulls never overwrite uncommitted work; conflicts
-  get a side-by-side resolver.
+  messages, and pull/push/branch when you choose (auto-commit is opt-in), or
+  pull and push in one go with Sync. Pulls never overwrite uncommitted work.
+- **Conflicts, settled in the app.** Where both sides changed the same lines,
+  each place shows both versions: keep yours, theirs or both, or edit the text
+  by hand. A file deleted on one side and changed on the other can be kept or
+  deleted. It can wait too: Changes keeps the question until you answer it.
+- **Favorites.** Star a note or file to keep it in the menu, on the home page
+  and at the top of the jump list. They're saved per vault in this browser, and
+  travel to another device in the settings file.
 - **Links that keep up.** Backlinks and the graph follow every pull, branch
   switch and change made outside the app. If something looks wrong, Settings →
   Vault → Resync database rebuilds them from your files and lists broken links

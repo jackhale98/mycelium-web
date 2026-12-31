@@ -35,14 +35,14 @@
 		{
 			key: 'cmd:dailies',
 			label: 'Browse daily notes',
-			icon: 'calendar',
+			icon: 'notes',
 			run: () => router.go(href.dailies()),
 		},
 		{ key: 'cmd:home', label: 'Go home', icon: 'home', run: () => router.go(href.home()) },
 		{
 			key: 'cmd:triage',
 			label: 'Process inbox',
-			icon: 'feather',
+			icon: 'inbox',
 			run: () => router.go(href.triage()),
 		},
 		{
@@ -60,6 +60,17 @@
 			icon: 'commit',
 			run: () => router.go(href.changes()),
 		},
+		...(app.git.hasRemote && app.workspace
+			? [
+					{
+						key: 'cmd:sync',
+						label: 'Sync with origin',
+						sub: 'Pull, then push your commits',
+						icon: 'sync' as const,
+						run: () => void app.syncRemote(),
+					},
+				]
+			: []),
 		{
 			key: 'cmd:resync',
 			label: 'Resync database',
@@ -135,11 +146,18 @@
 		void app.rev;
 		const q = query.trim();
 		if (!q) {
+			const starred = app.favorites.filter((f) => f.href);
 			const recent = [...app.vault.nodes.values()]
-				.filter((n) => n.level === 0)
+				.filter((n) => n.level === 0 && !app.isFavorite(n.file, n))
 				.sort((a, b) => b.file.localeCompare(a.file))
 				.slice(0, 5);
 			return [
+				...starred.map((f) => ({
+					key: `fav:${f.key}`,
+					label: f.title,
+					icon: 'star' as const,
+					run: () => router.go(f.href!),
+				})),
 				...recent.map((n) => ({
 					key: n.id,
 					label: n.title,

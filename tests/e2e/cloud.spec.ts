@@ -248,6 +248,7 @@ test('a conflict can wait, and choosing a side keeps the other changes of both',
 
 	await page.goto('app#/changes');
 	await page.getByRole('button', { name: 'Sync now' }).click();
+	await page.getByRole('radio', { name: 'Keep yours' }).click();
 	await page.getByRole('button', { name: 'Merge', exact: true }).click();
 	await expect
 		.poll(() => server.text('/Notes/garden.org'), { timeout: 15_000 })

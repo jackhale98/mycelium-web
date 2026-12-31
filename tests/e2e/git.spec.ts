@@ -218,7 +218,11 @@ test('choosing a side of a conflict keeps the other changes of both', async ({ p
 	await page.getByRole('button', { name: 'Commit', exact: true }).click();
 	await expect(page.getByText('Nothing to commit')).toBeVisible();
 	await page.getByRole('button', { name: 'Pull', exact: true }).click();
-	await page.getByRole('button', { name: 'Merge', exact: true }).click({ timeout: 15_000 });
+	// Nothing is chosen for you.
+	const merge = page.getByRole('button', { name: 'Merge', exact: true });
+	await expect(merge).toBeDisabled({ timeout: 15_000 });
+	await page.getByRole('radio', { name: 'Keep yours' }).click();
+	await merge.click();
 	await expect(page.getByText(/Merged \d+ file/)).toBeVisible();
 	await page.getByRole('button', { name: 'Push', exact: true }).click();
 	await expect(page.getByText(/Pushed \d commits?/)).toBeVisible({ timeout: 30_000 });

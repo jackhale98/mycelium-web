@@ -88,7 +88,13 @@ import {
 	type RoamNode,
 } from '$lib/org';
 import type { FileConflict, FileStatus, LoadProgress, Workspace } from '$lib/git/workspace';
-import type { CloudState, KeywordTone, SavedAgendaView, VaultRecord } from '$lib/store/db';
+import type {
+	CloudState,
+	Favorite,
+	KeywordTone,
+	SavedAgendaView,
+	VaultRecord,
+} from '$lib/store/db';
 import { exclusive } from '$lib/store/lock';
 import type { FolderWorkspace, OutsideChange } from '$lib/vault/folder';
 import type { CloudChange, CloudWorkspace } from '$lib/sync/workspace';
@@ -245,7 +251,8 @@ export type SyncState =
 	| { kind: 'idle' }
 	| { kind: 'busy'; phase: string }
 	| { kind: 'conflict'; conflicts: FileConflict[] }
-	| { kind: 'error'; message: string }
+	/** `review`: what's to be done about it is on the Changes page. */
+	| { kind: 'error'; message: string; review?: true }
 	| { kind: 'done'; message: string };
 
 /** What a resync found (see `resync`). */
@@ -511,6 +518,10 @@ class AppState {
 	connecting = $state<LoadProgress | null>(null);
 	loadError = $state<string | null>(null);
 	sync = $state<SyncState>({ kind: 'idle' });
+	/** Conflicts a pull stopped at, until they're settled ("Decide later" keeps them here). */
+	unsettled = $state.raw<FileConflict[]>([]);
+	/** The pull that stopped was half of a sync: push once it's settled. */
+	#thenPush = false;
 	git = $state<GitState>({ branch: 'main', changes: [], ahead: 0, behind: 0, hasRemote: false });
 	ready = $state(false);
 
@@ -1182,6 +1193,67 @@ class AppState {
 		await this.updateVault({ agendaViews: $state.snapshot(views) as SavedAgendaView[] });
 	}
 
+	// ------------------------------------------------------------------ favorites
+
+	/** The vault's favorites in order. No `href`: not in these files now (another branch has it). */
+	favorites = $derived.by((): (Favorite & { href?: string })[] => {
+		void this.rev;
+		return (this.activeVault?.favorites ?? []).map(({ key, title }) => {
+			const at = key.slice(key.indexOf(':') + 1);
+			const file = key.startsWith('file:') ? this.vault.file(at) : null;
+			const node = key.startsWith('id:') ? this.vault.node(at) : this.vault.fileNode(at);
+			if (node) return { key, title: node.title, href: this.nodeHref(node) };
+			if (file) return { key, title: file.index.title ?? title, href: href.file(at) };
+			return { key, title };
+		});
+	});
+
+	/** What a note or file may be kept under: a file's own note goes by both. */
+	#favoriteKeys(path: string, node: RoamNode | null): string[] {
+		const id = node && this.vault.node(node.id) === node ? [`id:${node.id}`] : [];
+		return node?.level ? id : [...id, `file:${path}`];
+	}
+
+	isFavorite(path: string, node: RoamNode | null): boolean {
+		const keys = this.#favoriteKeys(path, node);
+		return !!this.activeVault?.favorites?.some((f) => keys.includes(f.key));
+	}
+
+	toggleFavorite(path: string, node: RoamNode | null) {
+		const keys = this.#favoriteKeys(path, node);
+		const title =
+			node?.title ?? this.vault.file(path)?.index.title ?? path.split('/').pop() ?? path;
+		return this.#updateFavorites((list) => {
+			const rest = list.filter((f) => !keys.includes(f.key));
+			return rest.length < list.length || !keys[0] ? rest : [...rest, { key: keys[0], title }];
+		});
+	}
+
+	removeFavorite(key: string) {
+		return this.#updateFavorites((list) => list.filter((f) => f.key !== key));
+	}
+
+	moveFavorite(key: string, by: -1 | 1) {
+		return this.#updateFavorites((list) => {
+			const from = list.findIndex((f) => f.key === key);
+			const to = from + by;
+			if (from < 0 || to < 0 || to >= list.length) return list;
+			return list.with(from, list[to]!).with(to, list[from]!);
+		});
+	}
+
+	#favoritesSaved: Promise<void> = Promise.resolve();
+	/** One change after another: quick taps each count. */
+	#updateFavorites(change: (list: Favorite[]) => Favorite[]): Promise<void> {
+		const id = this.activeId;
+		const run = async () => {
+			if (this.activeId !== id) return;
+			const now = $state.snapshot(this.activeVault?.favorites ?? []) as Favorite[];
+			await this.updateVault({ favorites: change(now) });
+		};
+		return (this.#favoritesSaved = this.#favoritesSaved.then(run, run));
+	}
+
 	/** Remove a vault's local copy. Uncommitted and unpushed work is lost; the remote is untouched. */
 	async removeVault(id: string, reopen = true) {
 		const record = this.vaults.find((v) => v.id === id);
@@ -1529,6 +1601,7 @@ class AppState {
 				captureTemplates: $state.snapshot(this.captureTemplates) as CaptureTemplate[],
 				agendaViews: record?.agendaViews,
 				stuckProjects: record?.stuckProjects,
+				favorites: record?.favorites,
 				layout: this.layout,
 			}),
 		);
@@ -1559,6 +1632,7 @@ class AppState {
 			patch.agendaViews = file.agenda.views;
 			if (file.agenda.stuck) patch.stuckProjects = file.agenda.stuck;
 		}
+		if (sections.has('favorites') && file.favorites) patch.favorites = file.favorites;
 		if (sections.has('layout') && file.layout) patch.layout = file.layout;
 		if (Object.keys(patch).length) await this.updateVault(patch);
 	}
@@ -2776,6 +2850,7 @@ class AppState {
 	async refreshGit() {
 		const ws = this.workspace;
 		if (!ws) {
+			this.unsettled = [];
 			this.git = { branch: '', changes: [], ahead: 0, behind: 0, hasRemote: false };
 			return;
 		}
@@ -2784,6 +2859,8 @@ class AppState {
 			ws.aheadBehind(),
 			ws.repo.branch(),
 		]);
+		// Pulled in another tab, or another branch now: those conflicts are no more.
+		if (!counts.behind || branch !== this.git.branch) this.unsettled = [];
 		this.git = { branch, changes, ...counts, hasRemote: ws.repo.hasRemote() };
 	}
 
@@ -2906,6 +2983,7 @@ class AppState {
 					if ((await ws.repo.head().catch(() => null)) !== head) await this.#readAgain(ws, before);
 					throw e;
 				});
+			this.unsettled = result.status === 'conflict' ? result.conflicts : [];
 			switch (result.status) {
 				case 'conflict':
 					this.sync = { kind: 'conflict', conflicts: result.conflicts };
@@ -2913,13 +2991,14 @@ class AppState {
 				case 'blocked':
 					this.sync = {
 						kind: 'error',
-						message: `The remote changed ${result.paths.join(', ')}, which you've edited but not committed. Commit (or discard) those first, then pull.`,
+						message: `${result.paths.map((p) => this.#title(p)).join(', ')} also changed on origin. Commit your edits (or discard them), and the two are put together.`,
+						review: true,
 					};
 					return;
 				case 'unsupported-conflict':
 					this.sync = {
 						kind: 'error',
-						message: `A file was deleted on one side and edited on the other: ${result.paths.join(', ')}. Resolve it with another git client.`,
+						message: `A file on one side is a folder on the other: ${result.paths.join(', ')}. Merge that with another git client.`,
 					};
 					return;
 				case 'no-remote':
@@ -2987,6 +3066,39 @@ class AppState {
 							: 'Nothing to push',
 			};
 		});
+	}
+
+	/** Pull, then push the commits made here. If pulling needs someone first, it stops there. */
+	async syncRemote(resolutions?: Map<string, Resolution>) {
+		this.#thenPush = true;
+		await this.pull(resolutions);
+		if (this.sync.kind !== 'done' || !this.git.ahead) return;
+		const pulled = this.sync.message;
+		await this.push();
+		if (this.sync.kind === 'done' && /^(Pulled|Merged)/.test(pulled))
+			this.sync = {
+				kind: 'done',
+				message: `${pulled.replace(/ — .*/, '')} · ${this.sync.message}`,
+			};
+	}
+
+	/** Pull, and nothing after it. */
+	pullOnly() {
+		this.#thenPush = false;
+		return this.pull();
+	}
+
+	/** Go on with the pull (or sync) that stopped at conflicts, with what was chosen. */
+	async settleConflicts(resolutions: Map<string, Resolution>) {
+		if (!this.cloud && this.#thenPush) await this.syncRemote(resolutions);
+		else await this.pull(resolutions);
+	}
+
+	/** Back to conflicts left for later. */
+	reviewConflicts() {
+		if (this.cloud) void this.syncCloud();
+		else if (this.unsettled.length && this.sync.kind !== 'busy')
+			this.sync = { kind: 'conflict', conflicts: this.unsettled };
 	}
 
 	async fetchRemote() {

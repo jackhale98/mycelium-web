@@ -629,7 +629,8 @@ test('the branch list goes back when a branch can’t be opened', async ({ page,
 	const go = (hash: string) => page.evaluate((h) => (location.hash = h), hash);
 	await go('#/changes');
 	await expect(branch).toHaveValue('main', { timeout: 15_000 });
-	await page.getByPlaceholder(/branch/i).fill('spare');
+	await page.getByRole('button', { name: 'New branch' }).click();
+	await page.getByRole('textbox', { name: 'New branch name' }).fill('spare');
 	await page.getByRole('button', { name: 'Create', exact: true }).click();
 	await expect(branch).toHaveValue('spare');
 	await go('#/node/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c12');

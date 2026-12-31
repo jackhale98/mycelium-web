@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { serviceLabel } from '$lib/sync/services';
+	import { PROVIDERS } from '$lib/git/providers';
 	import { lightDismiss } from '../actions/light-dismiss';
 	import { href, router } from '../router.svelte';
 	import { app, TEXT_SIZES, type ThemeChoice } from '../state.svelte';
@@ -7,6 +8,7 @@
 	import { modKey } from '../util';
 	import Icon, { type IconName } from './Icon.svelte';
 	import Logo from './Logo.svelte';
+	import Favorites from './Favorites.svelte';
 	import GitControl from './GitControl.svelte';
 
 	const today = $derived(todayDate());
@@ -21,6 +23,9 @@
 			match: (r: typeof route) => boolean;
 			/** On phones it's in the bottom bar, right below this menu. */
 			inBar?: boolean;
+			/** The first of a group, set a little apart. */
+			apart?: boolean;
+			count?: number;
 		}[]
 	>([
 		{
@@ -37,7 +42,6 @@
 			match: (r) => r.name === 'daily',
 			inBar: true,
 		},
-		{ label: 'Dailies', icon: 'inbox', href: href.dailies(), match: (r) => r.name === 'dailies' },
 		{
 			label: 'Agenda',
 			icon: 'agenda',
@@ -45,11 +49,36 @@
 			match: (r) => r.name === 'agenda',
 			inBar: true,
 		},
-		{ label: 'Inbox', icon: 'feather', href: href.triage(), match: (r) => r.name === 'triage' },
-		{ label: 'Search', icon: 'search', href: href.search(), match: (r) => r.name === 'search' },
+		{
+			label: 'Inbox',
+			icon: 'inbox',
+			href: href.triage(),
+			match: (r) => r.name === 'triage',
+			count: app.inbox.length,
+		},
+		{
+			label: 'Dailies',
+			icon: 'notes',
+			href: href.dailies(),
+			match: (r) => r.name === 'dailies',
+			apart: true,
+		},
 		{ label: 'Graph', icon: 'graph', href: href.graph(), match: (r) => r.name === 'graph' },
 		{ label: 'Tags', icon: 'tag', href: href.tags(), match: (r) => r.name === 'tags' },
-		{ label: 'Changes', icon: 'commit', href: href.changes(), match: (r) => r.name === 'changes' },
+		{ label: 'Search', icon: 'search', href: href.search(), match: (r) => r.name === 'search' },
+		// (A folder's files are committed and synced outside the app.)
+		...(app.folder
+			? []
+			: [
+					{
+						label: app.cloud ? 'Sync' : 'Changes',
+						icon: app.cloud ? ('cloud' as const) : ('commit' as const),
+						href: href.changes(),
+						match: (r: typeof route) => r.name === 'changes',
+						count: app.cloud ? app.cloudSync.pending : app.git.changes.length,
+						apart: true,
+					},
+				]),
 	]);
 
 	const notes = $derived.by(() => {
@@ -96,8 +125,12 @@
 						? serviceLabel(app.activeVault.cloud)
 						: app.activeVault.kind === 'folder'
 							? 'Folder'
-							: (app.activeVault.branch ?? 'default branch')} · {app.vault.files.size} files{:else}{app
-						.vault.files.size} files · in this tab only{/if}
+							: app.activeVault.url
+								? PROVIDERS[app.activeVault.provider].host
+									? PROVIDERS[app.activeVault.provider].name
+									: 'Git'
+								: 'On this device'} · {app.vault.files.size} files{:else}{app.vault.files.size} files
+					· in this tab only{/if}
 			</span>
 		</span>
 		<span class="vault-go"
@@ -107,21 +140,17 @@
 
 	<button type="button" class="search" onclick={() => (app.paletteOpen = true)}>
 		<Icon name="search" size={16} />
-		<span>Search</span>
+		<span>Jump to…</span>
 		<kbd>{modKey}K</kbd>
 	</button>
 
 	<nav aria-label="Main">
 		<ul class="nav">
 			{#each nav as item (item.label)}
-				<li class:in-bar={item.inBar}>
+				<li class:in-bar={item.inBar} class:apart={item.apart}>
 					<a href={item.href} aria-current={item.match(route) ? 'page' : undefined}>
 						<Icon name={item.icon} size={17} />{item.label}
-						{#if item.label === 'Changes' && app.git.changes.length}<span class="count"
-								>{app.git.changes.length}</span
-							>{:else if item.label === 'Inbox' && app.inbox.length}<span class="count"
-								>{app.inbox.length}</span
-							>{/if}
+						{#if item.count}<span class="count">{item.count}</span>{/if}
 					</a>
 				</li>
 			{/each}
@@ -129,6 +158,7 @@
 	</nav>
 
 	<div class="notes">
+		<Favorites />
 		<div class="notes-head">
 			<h2>Notes <span>{notes.length}</span></h2>
 			<button
@@ -139,7 +169,7 @@
 				onclick={() => (app.newNote = { title: '' })}><Icon name="plus" size={15} /></button
 			>
 		</div>
-		<ul>
+		<ul class="list">
 			{#each notes as node (node.id)}
 				<li>
 					<a href={href.node(node.id)} aria-current={current === node.id ? 'page' : undefined}
@@ -379,7 +409,7 @@
 		margin-left: auto;
 	}
 	.nav,
-	.notes ul {
+	.notes .list {
 		margin: 0;
 		padding: 0;
 		list-style: none;
@@ -387,8 +417,11 @@
 	.nav {
 		margin-top: 0.4rem;
 	}
+	.nav .apart {
+		margin-top: 0.6rem;
+	}
 	.nav a,
-	.notes a {
+	.list a {
 		display: flex;
 		align-items: center;
 		gap: 0.65rem;
@@ -400,12 +433,12 @@
 		text-decoration: none;
 	}
 	.nav a:hover,
-	.notes a:hover {
+	.list a:hover {
 		background: var(--surface-2);
 		color: var(--text);
 	}
 	.nav a[aria-current='page'],
-	.notes a[aria-current='page'] {
+	.list a[aria-current='page'] {
 		background: var(--accent-soft);
 		color: var(--accent-strong);
 		font-weight: 600;
@@ -416,7 +449,7 @@
 		margin-top: 0.75rem;
 		overflow-y: auto;
 	}
-	.notes h2 {
+	.notes-head h2 {
 		display: flex;
 		justify-content: space-between;
 		margin: 0 0 0.3rem;
@@ -427,7 +460,7 @@
 		letter-spacing: 0.07em;
 		text-transform: uppercase;
 	}
-	.notes a {
+	.list a {
 		display: block;
 		overflow: hidden;
 		padding-block: 0.32rem;
@@ -514,7 +547,14 @@
 		.notes {
 			min-height: 6rem;
 		}
-		.notes a {
+		.nav a {
+			min-height: 2.75rem;
+			font-size: 0.95rem;
+		}
+		.vault {
+			min-height: 3.25rem;
+		}
+		.list a {
 			padding-block: 0.55rem;
 			font-size: 0.92rem;
 		}

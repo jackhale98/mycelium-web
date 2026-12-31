@@ -49,6 +49,13 @@ export interface FileConflict {
 	hunks: MergeHunk[];
 	/** Not a text file: one side has to be taken whole. `ours` and `theirs` are blob ids. */
 	binary?: true;
+	/**
+	 * Deleted on this side and changed on the other: keep the file or not.
+	 * `ours` and `theirs` are blob ids (empty where it's gone), and `kept` is
+	 * the changed version's text, if it's text.
+	 */
+	gone?: 'ours' | 'theirs';
+	kept?: string;
 }
 
 export type PullResult =
@@ -695,7 +702,30 @@ export class GitRepo {
 				);
 				if (oid) merged.push({ ...(b?.mode === o.mode ? t : o), oid });
 			}
-			// Deleted on one side and changed on the other, or a file against a folder.
+			// Deleted on one side and changed on the other.
+			else if (!(o && t) && (o ?? t)!.type === 'blob' && b?.type === 'blob') {
+				const [ours, theirs] = [o?.oid ?? '', t?.oid ?? ''];
+				const choice = out.resolutions?.get(path);
+				if (choice && 'pick' in choice && choice.ours === ours && choice.theirs === theirs) {
+					const kept = choice.pick === 'ours' ? o : t;
+					if (kept) merged.push(kept);
+					continue;
+				}
+				const [was, now] = await Promise.all(
+					[b.oid, ours || theirs].map(async (oid) => decodeText(await this.readBlobBytes(oid))),
+				);
+				const isText = isTextPath(path) && !was!.unreadable && !now!.unreadable;
+				out.conflicts.push({
+					path,
+					base: isText ? was!.text : '',
+					ours,
+					theirs,
+					hunks: [],
+					gone: o ? 'theirs' : 'ours',
+					...(isText ? { kept: now!.text } : { binary: true }),
+				});
+			}
+			// A file against a folder.
 			else out.unsupported.push(path);
 		}
 		if (!merged.length) return null;

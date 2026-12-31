@@ -24,6 +24,7 @@
 		return [...overdue, ...now, ...upcoming].slice(0, 6);
 	});
 
+	const starred = $derived(app.favorites.filter((f) => f.href));
 	const recent = $derived.by(() => {
 		void app.rev;
 		return [...app.vault.files.values()]
@@ -123,7 +124,7 @@
 
 	<nav class="plan" aria-label="Plan">
 		<a href={href.triage()}
-			><Icon name="feather" size={15} />Inbox<span class="n">{app.inbox.length}</span></a
+			><Icon name="inbox" size={15} />Inbox<span class="n">{app.inbox.length}</span></a
 		>
 		<a href={href.review()} class:due={reviewDue}
 			><Icon name="check" size={15} />Weekly review<span class="when"
@@ -131,6 +132,14 @@
 			></a
 		>
 	</nav>
+
+	{#if starred.length}
+		<nav class="starred" aria-label="Favorites">
+			{#each starred as fav (fav.key)}
+				<a href={fav.href}><Icon name="star" size={14} /><span>{fav.title}</span></a>
+			{/each}
+		</nav>
+	{/if}
 
 	<div class="grid">
 		<section class="card focus" aria-labelledby="focus-h">
@@ -201,6 +210,60 @@
 </div>
 
 <style>
+	.starred {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		margin: -0.75rem 0 1.5rem;
+	}
+	.starred a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		max-width: 100%;
+		min-height: 2.25rem;
+		padding: 0.3rem 0.85rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--surface);
+		color: var(--text-2);
+		font-size: 0.86rem;
+		font-weight: 550;
+		text-decoration: none;
+	}
+	.starred a:hover {
+		border-color: var(--border-strong);
+		color: var(--text);
+	}
+	.starred a :global(svg) {
+		flex: none;
+		fill: currentcolor;
+		color: var(--todo);
+	}
+	.starred span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	@media (pointer: coarse) {
+		.starred a {
+			min-height: 2.75rem;
+		}
+	}
+	/* One line on a phone, however many: swipe for the rest. */
+	@media (max-width: 640px) {
+		.starred {
+			flex-wrap: nowrap;
+			margin-inline: -1rem;
+			padding-inline: 1rem;
+			overflow-x: auto;
+			scrollbar-width: none;
+		}
+		.starred a {
+			flex: none;
+			max-width: 75%;
+		}
+	}
 	.home {
 		max-width: 64rem;
 		margin: 0 auto;
@@ -501,7 +564,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem;
-		margin: 0.25rem 0 1.5rem;
+		margin: 0.85rem 0 1.5rem;
 	}
 	.plan a {
 		display: inline-flex;

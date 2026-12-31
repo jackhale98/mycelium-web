@@ -183,6 +183,13 @@ select.input {
 	font-size: 1rem;
 	font-weight: 650;
 }
+/* (Its gap is enough.) */
+.panel.stack > h2,
+.panel.stack > .row > h2 {
+	margin: 0;
+	font-size: 1rem;
+	font-weight: 650;
+}
 .stack {
 	display: flex;
 	flex-direction: column;

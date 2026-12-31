@@ -130,9 +130,7 @@
 <div class="page">
 	<h1>Vaults</h1>
 	<p class="lede">
-		Open an org-roam repository from GitHub, GitLab, Bitbucket or any HTTPS git host. It's cloned
-		into this browser: edits save to the working tree, and you commit, pull and push when you
-		choose.
+		Your notes can live in a git repository, in cloud storage, or in a folder on this device.
 	</p>
 
 	<ul class="vaults">
@@ -195,10 +193,10 @@
 	<CloudConnect />
 
 	<section class="panel stack" aria-labelledby="folder-h">
-		<h2 id="folder-h">Open a folder on this computer</h2>
+		<h2 id="folder-h">Folder on this device</h2>
 		<p class="muted">
-			Edit an org-roam directory in place — changes are written straight to the files, and you
-			commit with your own git tools. Nothing is uploaded anywhere.
+			Edits are written straight to the files; commit them with your own git tools. Nothing is
+			uploaded.
 		</p>
 		{#if canOpenFolders}
 			<div class="row">
@@ -224,7 +222,7 @@
 
 	<form class="panel stack" onsubmit={submit} aria-labelledby="connect-h">
 		<div class="row between">
-			<h2 id="connect-h">Connect a repository</h2>
+			<h2 id="connect-h">Any git repository</h2>
 			<button type="button" class="btn small" onclick={useDemoRepo}>Try the public demo repo</button
 			>
 		</div>
@@ -293,7 +291,7 @@
 				{#if info.tokenUrl}<a href={info.tokenUrl} target="_blank" rel="noopener noreferrer"
 						>Create one</a
 					>.{/if}
-				Stored only in this browser. Sign-in with {info.name} replaces this once OAuth is set up.
+				Stored only in this browser.
 			</span>
 		</div>
 

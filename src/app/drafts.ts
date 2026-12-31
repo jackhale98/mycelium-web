@@ -2,7 +2,7 @@
 /// moment after the last key). Anything about to save, leave or switch vaults
 /// hands it over first.
 
-import { mergeText } from '$lib/git/merge';
+import { bothSides, mergeText } from '$lib/git/merge';
 
 const drafts = new Set<() => void>();
 
@@ -24,11 +24,6 @@ export function saveDrafts() {
  */
 export function keepBoth(base: string, typed: string, now: string): string {
 	return mergeText(base, typed, now)
-		.hunks.map(({ ok, conflict }) => {
-			if (!conflict) return ok ?? '';
-			const { ours, theirs } = conflict;
-			const gap = ours && theirs && !ours.endsWith('\n') ? '\n' : '';
-			return ours + gap + theirs;
-		})
+		.hunks.map(({ ok, conflict }) => (conflict ? bothSides(conflict) : (ok ?? '')))
 		.join('');
 }

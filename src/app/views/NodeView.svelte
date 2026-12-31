@@ -6,6 +6,7 @@
 	import OrgEditor from '../editor/OrgEditor.svelte';
 	import DateChip from '../org/DateChip.svelte';
 	import { editorHasPopup } from '../actions/keys';
+	import StarButton from '../components/StarButton.svelte';
 	import Icon from '../components/Icon.svelte';
 	import Blocks from '../org/OrgBlocks.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
@@ -284,6 +285,7 @@
 </script>
 
 {#snippet tools(n: RoamNode)}
+	<StarButton path={n.file} node={n} />
 	<a
 		class="btn small icon-only"
 		href={href.graph(n.id)}
