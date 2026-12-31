@@ -12,17 +12,14 @@
 	} from '../agenda';
 	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
-	import {
-		addDays,
-		checklistOf,
-		habitGraph,
-		parseHabit,
-		timestampDates,
-		type OrgTimestamp,
-	} from '$lib/org';
+	import { addDays, habitGraph, parseHabit, timestampDates, type OrgTimestamp } from '$lib/org';
 	import { shortDate } from '../util';
 	import Icon from './Icon.svelte';
+	import { OpenNotes } from '../task-notes.svelte';
 	import { swipeFor } from '../swipe';
+	import NotesButton from './NotesButton.svelte';
+	import TaskNotes from './TaskNotes.svelte';
+	import { details } from '../actions/details';
 	import SwipeRow from './SwipeRow.svelte';
 
 	let {
@@ -167,11 +164,9 @@
 
 	const keywordsFor = (file: string) => app.vault.file(file)?.index.keywords ?? app.vault.keywords;
 
-	/** Whether anything's written under it, and how far its checklist is. */
-	function notesOf(item: AgendaItem) {
-		const text = app.entryText(item.file, item.pos);
-		return text ? { checklist: checklistOf(text) } : null;
-	}
+	const uid = $props.id();
+	const openNotes = new OpenNotes();
+	const notesId = (item: AgendaItem) => `${uid}-${item.pos}-${item.file}`.replace(/\s/g, '_');
 
 	const edit = (item: AgendaItem) => (app.headingSheet = { path: item.file, pos: item.pos });
 
@@ -212,7 +207,7 @@
 	{@const done = app.vault.isDone(item.todo, item.file)}
 	{@const overdue = !!due && due.date < today && !done}
 	{@const swipe = swipeFor(item.file, item.pos, item.todo)}
-	{@const notes = notesOf(item)}
+	{@const notes = openNotes.of(item)}
 	{@const appt = shownAppointment(item, stamp)}
 	<li class="row">
 		<SwipeRow main={repeatAhead(stamp) ? null : swipe.main} actions={swipe.actions}>
@@ -221,6 +216,7 @@
 			<div
 				class="item"
 				class:done
+				use:details={{ open: () => edit(item), links: true }}
 				onpointerdown={(e) => startPress(e, item)}
 				onpointerup={endPress}
 				onpointercancel={endPress}
@@ -258,17 +254,13 @@
 								: href.file(item.file, lineAt(item))}>{item.title}</a
 					>
 					{#if notes}
-						<span
-							class="has-notes"
-							class:complete={notes.checklist && notes.checklist.done === notes.checklist.total}
-							>{#if notes.checklist}<Icon name="checkSquare" size={13} /><span class="sr-only"
-									>Checklist:
-								</span>{notes.checklist.done}/{notes.checklist.total}{:else}<Icon
-									name="notes"
-									size={13}
-									label="Has notes"
-								/>{/if}</span
-						>
+						<NotesButton
+							title={item.title}
+							checklist={notes.checklist}
+							open={notes.open}
+							controls={notesId(item)}
+							ontoggle={() => openNotes.toggle(item)}
+						/>
 					{/if}
 				</div>
 				<div class="meta">
@@ -310,10 +302,18 @@
 					>
 				{/if}
 				<div class="end">
+					<button
+						type="button"
+						class="more quiet"
+						aria-label={`Delete “${item.title}”`}
+						title="Delete it (you can undo)"
+						onclick={() => app.deleteHeading(item.file, item.pos)}
+						><Icon name="trash" size={15} /></button
+					>
 					{#if onTop}
 						<button
 							type="button"
-							class="more top"
+							class="more quiet"
 							aria-label={`Only items under the top heading of “${item.title}”`}
 							title="Only items under this top-level heading"
 							onclick={() => onTop(item)}><Icon name="flag" size={14} /></button
@@ -321,15 +321,33 @@
 					{/if}
 					<button
 						type="button"
+						class="more quiet"
+						aria-haspopup="dialog"
+						aria-label={`Schedule “${item.title}”, or set a deadline`}
+						title="Schedule it, or set a deadline"
+						onclick={() =>
+							(app.quickSheet = {
+								kind: !item.scheduled && item.deadline ? 'deadline' : 'schedule',
+								path: item.file,
+								pos: item.pos,
+							})}><Icon name="calendar" size={15} /></button
+					>
+					<button
+						type="button"
 						class="more"
 						aria-haspopup="dialog"
 						aria-label={`Edit “${item.title}”`}
-						title={`${shortDate(due?.date ?? today)} — edit it, or add notes`}
+						title={`${shortDate(due?.date ?? today)} — edit it, or add notes (or right-click the task)`}
 						onclick={() => edit(item)}><Icon name="edit" size={16} /></button
 					>
 				</div>
 			</div>
 		</SwipeRow>
+		{#if notes?.open}
+			<div class="notes">
+				<TaskNotes path={item.file} pos={item.pos} title={item.title} id={notesId(item)} />
+			</div>
+		{/if}
 	</li>
 {/snippet}
 
@@ -421,10 +439,16 @@
 		align-items: start;
 		gap: 0.15rem 0;
 		padding: 0.6rem 0;
+	}
+	.row {
+		display: block;
 		border-bottom: 1px solid var(--border);
 	}
-	.row:last-child .item {
+	.row:last-child {
 		border-bottom: 0;
+	}
+	.notes {
+		padding-bottom: 0.7rem;
 	}
 	.main {
 		grid-area: main;
@@ -466,20 +490,6 @@
 	.done .title {
 		color: var(--text-muted);
 		font-weight: 500;
-	}
-	.has-notes {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.2rem;
-		margin-left: 0.35rem;
-		color: var(--text-muted);
-		font-size: 0.76rem;
-		font-variant-numeric: tabular-nums;
-		font-weight: 600;
-		vertical-align: -0.08em;
-	}
-	.has-notes.complete {
-		color: var(--done);
 	}
 	.meta {
 		grid-area: meta;
@@ -567,6 +577,10 @@
 			font-size: 0.82rem;
 			white-space: nowrap;
 		}
+		/* Under the heading they belong to. */
+		.notes {
+			padding-left: 18rem;
+		}
 		.olp {
 			display: none;
 		}
@@ -591,7 +605,23 @@
 		background: none;
 		color: var(--text-faint);
 	}
-	/* Touch screens: the filter by heading stays for screen readers and
+	/* With a mouse, these come up for the row it's on. */
+	@media (hover: hover) and (pointer: fine) {
+		.more.quiet {
+			opacity: 0;
+			transition: opacity 0.12s var(--ease);
+		}
+		.item:hover .more.quiet,
+		.item:focus-within .more.quiet {
+			opacity: 1;
+		}
+	}
+	@container (max-width: 26rem) {
+		.more.quiet {
+			display: none;
+		}
+	}
+	/* Touch screens: the row's quicker ways stay for screen readers and
 	   keyboards; the pencil is there to tap (a swipe or a long press opens the
 	   same sheet). */
 	@media (pointer: coarse) {
@@ -600,7 +630,7 @@
 			height: 2.75rem;
 			margin: -0.35rem -0.4rem -0.35rem 0;
 		}
-		.more.top:not(:focus-visible) {
+		.more.quiet:not(:focus-visible) {
 			position: absolute;
 			width: 1px;
 			height: 1px;

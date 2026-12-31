@@ -56,6 +56,13 @@
 		router.go(to);
 	}
 
+	function remove() {
+		if (!target) return;
+		const { path, pos } = target;
+		close();
+		app.deleteHeading(path, pos);
+	}
+
 	/** Go to the heading where it is (its file, scrolled to it), reading. */
 	function goTo() {
 		if (!target || !saveTitle()) return;
@@ -144,6 +151,13 @@
 			</HeadingActions>
 			<TabRefused />
 			<footer>
+				<button
+					type="button"
+					class="btn icon-only delete"
+					aria-label={h.todo ? 'Delete task' : 'Delete heading'}
+					title="Delete it and everything under it (you can undo)"
+					onclick={remove}><Icon name="trash" size={16} /></button
+				>
 				<button type="button" class="btn" onclick={goTo}
 					><Icon name="arrowRight" size={15} />{h.todo ? 'Go to task' : 'Go to heading'}</button
 				>
@@ -241,6 +255,10 @@
 		outline: none;
 	}
 	/* Always in reach, however long the sheet is. */
+	.delete {
+		margin-right: auto;
+		color: var(--danger);
+	}
 	footer {
 		position: sticky;
 		bottom: 0;
@@ -283,10 +301,15 @@
 			padding: 0.6rem 1rem calc(0.6rem + env(safe-area-inset-bottom));
 		}
 		/* All three on one row. */
-		footer .btn :global(svg) {
+		footer .btn:not(.delete) :global(svg) {
 			display: none;
 		}
-		footer .btn {
+		footer .delete {
+			flex: none;
+			width: 2.75rem;
+			height: 2.75rem;
+		}
+		footer .btn:not(.delete) {
 			flex: 1 1 auto;
 			gap: 0.3rem;
 			height: 2.75rem;

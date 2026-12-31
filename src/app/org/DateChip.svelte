@@ -76,10 +76,10 @@
 			class="face"
 			onclick={pick}
 			title={compact ? `${words} — ${ts.raw}` : `${ts.raw} — click to change`}
-			aria-label={`${text}${compact ? ` (${words})` : ''}, change ${LABEL[kind].toLowerCase()} date`}
-			>{#if !compact}<Icon name={ICON[kind]} size={13} />{/if}{text}{#if note}<span class="note"
-					>{note}</span
-				>{/if}{#if compact && ts.repeater}<span class="rep">{ts.repeater}</span>{/if}</button
+			aria-label={`${[text, note, compact && ts.repeater].filter(Boolean).join(' ')}${compact ? ` (${words})` : ''}, change ${LABEL[kind].toLowerCase()} date`}
+			>{#if !compact}<Icon name={ICON[kind]} size={13} />{/if}{text}{#if note}{' '}<span
+					class="note">{note}</span
+				>{/if}{#if compact && ts.repeater}{' '}<span class="rep">{ts.repeater}</span>{/if}</button
 		>
 		<input
 			bind:this={input}

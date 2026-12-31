@@ -7,6 +7,7 @@
 	import DateChip from '../org/DateChip.svelte';
 	import { editorHasPopup } from '../actions/keys';
 	import StarButton from '../components/StarButton.svelte';
+	import { details } from '../actions/details';
 	import Icon from '../components/Icon.svelte';
 	import Blocks from '../org/OrgBlocks.svelte';
 	import TodoChip from '../org/TodoChip.svelte';
@@ -282,6 +283,12 @@
 			cycleOutline();
 		}
 	}
+
+	/** A heading's sheet, or a whole file's details. */
+	function openDetails(n: RoamNode) {
+		if (n.level > 0) app.headingSheet = { path: n.file, pos: n.pos };
+		else app.noteSheet = { id: n.id };
+	}
 </script>
 
 {#snippet tools(n: RoamNode)}
@@ -368,7 +375,12 @@
 						<span class="path">{node.file}</span>
 					{/if}
 				</nav>
-				<h1 id="node-title" class:done class:sr-only={pane.editing && node.level === 0}>
+				<h1
+					id="node-title"
+					class:done
+					class:sr-only={pane.editing && node.level === 0}
+					use:details={{ open: () => openDetails(node) }}
+				>
 					{#if node.todo}
 						<TodoChip
 							keyword={node.todo}

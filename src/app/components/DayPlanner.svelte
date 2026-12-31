@@ -35,6 +35,7 @@
 	} from '../planner';
 	import { app, localNow } from '../state.svelte';
 	import { onNewDay } from '../today.svelte';
+	import { details } from '../actions/details';
 	import Icon from './Icon.svelte';
 
 	let { today, keep }: { today: string; keep: (item: AgendaItem) => boolean } = $props();
@@ -361,6 +362,8 @@
 			touch,
 		};
 	}
+	const edit = (item: AgendaItem) => (app.headingSheet = { path: item.file, pos: item.pos });
+
 	function beginDrag(e: PointerEvent, mode: Drag['mode'], b: DayBlock) {
 		if (e.pointerType !== 'mouse' || e.button !== 0) return;
 		startDrag(
@@ -635,7 +638,7 @@
 			shiftDay(b, e.key === 'ArrowLeft' ? -1 : 1);
 		} else if (e.key === 'Enter') {
 			e.preventDefault();
-			app.headingSheet = { path: b.item.file, pos: b.item.pos };
+			edit(b.item);
 		} else if (e.key === 'Delete' || e.key === 'Backspace') {
 			e.preventDefault();
 			unplan(b);
@@ -760,7 +763,9 @@
 	{#if view === 'day' && days[0]?.plan.allDay.length}
 		<ul class="all-day" aria-label="All day">
 			<li class="lbl" aria-hidden="true">All day</li>
-			{#each days[0].plan.allDay as i (keyOf(i))}<li>{i.title}</li>{/each}
+			{#each days[0].plan.allDay as i (keyOf(i))}<li use:details={{ open: () => edit(i) }}>
+					{i.title}
+				</li>{/each}
 		</ul>
 	{/if}
 
@@ -775,7 +780,7 @@
 			{#if unplanned.length}
 				<ul>
 					{#each unplanned as i (keyOf(i))}
-						<li>
+						<li use:details={{ open: () => edit(i) }}>
 							<button
 								type="button"
 								class="task"
@@ -867,11 +872,7 @@
 							>
 						{/if}
 					{/if}
-					<button
-						type="button"
-						class="btn small"
-						onclick={() => (app.headingSheet = { path: b.item.file, pos: b.item.pos })}>Edit</button
-					>
+					<button type="button" class="btn small" onclick={() => edit(b.item)}>Edit</button>
 					<button
 						type="button"
 						class="btn small icon-only"
@@ -898,7 +899,12 @@
 							<span class="wd-total">{d.totals.planned ? hours(d.totals.planned) : '—'}</span>
 							{#if d.plan.allDay.length}
 								<ul class="wd-all" aria-label={`All day, ${dayName(d.date, { weekday: 'long' })}`}>
-									{#each d.plan.allDay as i (keyOf(i))}<li title={i.title}>{i.title}</li>{/each}
+									{#each d.plan.allDay as i (keyOf(i))}<li
+											title={i.title}
+											use:details={{ open: () => edit(i) }}
+										>
+											{i.title}
+										</li>{/each}
 								</ul>
 							{/if}
 						</div>
@@ -983,6 +989,7 @@
 								style:height="{Math.max(20, bottom - top - 2)}px"
 								style:left={laneLeft(n, s.col / s.cols)}
 								style:width="calc({laneWidth(1 / s.cols)} - 2px)"
+								use:details={{ open: () => edit(b.item) }}
 								onpointerdown={(e) => b.source !== 'appointment' && beginDrag(e, 'move', b)}
 								data-drag="move"
 								data-key={b.id}

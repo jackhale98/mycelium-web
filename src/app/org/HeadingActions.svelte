@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
 	import {
+		addDays,
 		archiveLocation,
 		formatDuration,
 		canSort,
@@ -17,6 +18,7 @@
 	import TagField from '../components/TagField.svelte';
 	import { href, router } from '../router.svelte';
 	import { app } from '../state.svelte';
+	import { shortDate } from '../util';
 	import SortHeadings from './SortHeadings.svelte';
 	import { todayDate } from '../today.svelte';
 
@@ -134,6 +136,16 @@
 	const setTime = (kind: PlanningKind, ts: OrgTimestamp, time: string) =>
 		setDate(kind, time ? `${ts.date}T${time}` : ts.date);
 
+	/** One click for the days dates are mostly set to. */
+	const quickDays = $derived([
+		{ label: 'Today', date: today },
+		{ label: 'Tomorrow', date: addDays(today, 1) },
+		{
+			label: 'Next week',
+			date: addDays(today, (8 - new Date(`${today}T12:00`).getDay()) % 7 || 7),
+		},
+	]);
+
 	const setDate = (kind: PlanningKind, value: string | null) =>
 		app.setPlanningDate(path, offset, kind, value);
 
@@ -170,6 +182,18 @@
 		}
 	}
 </script>
+
+{#snippet days(kind: PlanningKind)}
+	{#each quickDays as d (d.label)}
+		<button
+			type="button"
+			class="day"
+			aria-label={`${kind === 'DEADLINE' ? 'Deadline' : 'Scheduled'}: ${d.label.toLowerCase()}`}
+			title={shortDate(d.date)}
+			onclick={() => setDate(kind, d.date)}>{d.label}</button
+		>
+	{/each}
+{/snippet}
 
 {#snippet repeats()}
 	<div class="row">
@@ -389,7 +413,7 @@
 					onclick={() => setDate('SCHEDULED', null)}><Icon name="close" size={12} /></button
 				>
 				<span class="raw">{scheduled.raw}</span>
-			{/if}
+			{:else}{@render days('SCHEDULED')}{/if}
 		</div>
 	</div>
 
@@ -421,7 +445,7 @@
 					onclick={() => setDate('DEADLINE', null)}><Icon name="close" size={12} /></button
 				>
 				<span class="raw">{deadline.raw}</span>
-			{/if}
+			{:else}{@render days('DEADLINE')}{/if}
 		</div>
 	</div>
 
@@ -470,6 +494,17 @@
 				title="Move it and everything under it into a note of its own, linked from here"
 				onclick={extract}><Icon name="file" size={14} />Extract to note</button
 			>
+			{#if variant === 'inline'}
+				<button
+					type="button"
+					class="btn small"
+					title="Delete it and everything under it (you can undo)"
+					onclick={() => {
+						onclose();
+						app.deleteHeading(path, offset);
+					}}><Icon name="trash" size={14} />Delete</button
+				>
+			{/if}
 			{#if !id}
 				<button
 					type="button"
@@ -496,6 +531,26 @@
 </div>
 
 <style>
+	.day {
+		min-height: 1.9rem;
+		padding: 0 0.7rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		background: var(--surface);
+		color: var(--text-2);
+		font-size: 0.8rem;
+		font-weight: 550;
+		white-space: nowrap;
+	}
+	.day:hover {
+		border-color: var(--accent);
+		color: var(--accent);
+	}
+	@media (max-width: 720px) {
+		.day {
+			display: none;
+		}
+	}
 	.clock {
 		flex-wrap: wrap;
 		gap: 0.4rem;

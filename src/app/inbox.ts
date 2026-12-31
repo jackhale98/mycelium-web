@@ -3,9 +3,10 @@
 /// `file+headline`, as `* Inbox` or `* Tasks`) make that heading a group,
 /// whose own sub-headings are the items. A heading with sub-headings is a
 /// group unless it's an open task itself (a task with steps is one item).
-/// Done items are left out.
+/// Done items are left out. When Settings names a heading, only what's under
+/// it counts: the rest of the file (a todo list, say) is already decided.
 
-import type { HeadlineEntry } from '$lib/org';
+import { titleMatches, type HeadlineEntry } from '$lib/org';
 
 export function inboxEntries<T extends Pick<HeadlineEntry, 'level' | 'todo'>>(
 	heads: readonly T[],
@@ -30,4 +31,15 @@ export function inboxEntries<T extends Pick<HeadlineEntry, 'level' | 'todo'>>(
 	};
 	walk(0, heads.length);
 	return out;
+}
+
+/** The headings under the one with this title (the first), or `null` if there's none. */
+export function under<T extends Pick<HeadlineEntry, 'level' | 'title'>>(
+	heads: readonly T[],
+	heading: string,
+): T[] | null {
+	const at = heads.findIndex((h) => titleMatches(h.title, heading));
+	if (at === -1) return null;
+	const end = heads.findIndex((h, i) => i > at && h.level <= heads[at]!.level);
+	return heads.slice(at + 1, end === -1 ? undefined : end);
 }

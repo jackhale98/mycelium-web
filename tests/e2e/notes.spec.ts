@@ -546,7 +546,7 @@ test('phones: swipe a task right to complete it (with undo), left for quick acti
 	await expect(page.getByRole('textbox', { name: 'Notes' })).toBeFocused();
 	await page.keyboard.type('Ask Sam first.');
 	await page.getByRole('dialog').getByRole('button', { name: 'Done', exact: true }).click();
-	await expect(row.getByLabel('Has notes')).toBeVisible();
+	await expect(row.getByRole('button', { name: /^Notes of/ })).toBeVisible();
 	await page.goto(page.url().replace(/#.*/, '#/changes'));
 	await expect(page.locator('main')).toContainText(/SCHEDULED: <\d{4}-\d\d-\d\d \w{3}>/);
 });

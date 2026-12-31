@@ -104,6 +104,23 @@
 			</header>
 
 			{#if target.kind === 'schedule' || target.kind === 'deadline'}
+				<div class="segmented" role="radiogroup" aria-label="Which date">
+					{#each ['schedule', 'deadline'] as const as k (k)}
+						{@const has = k === 'schedule' ? h.scheduled : h.deadline}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={target.kind === k}
+							onclick={() => {
+								typed = null;
+								app.quickSheet = { ...target, kind: k };
+							}}
+							>{k === 'schedule' ? 'Scheduled' : 'Deadline'}{#if has}<span class="has"
+									>{shortDate(has.date)}</span
+								>{/if}</button
+						>
+					{/each}
+				</div>
 				<ul class="choices">
 					{#each days as d (d.label)}
 						<li>
@@ -247,6 +264,20 @@
 		border-radius: 8px;
 		background: none;
 		color: var(--text-muted);
+	}
+	.segmented {
+		display: flex;
+	}
+	.segmented button {
+		flex: 1 1 auto;
+		justify-content: center;
+		min-height: 2.4rem;
+		padding: 0 0.5rem;
+	}
+	.has {
+		font-size: 0.76rem;
+		font-weight: 500;
+		white-space: nowrap;
 	}
 	.choices {
 		display: flex;

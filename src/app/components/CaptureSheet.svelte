@@ -172,7 +172,7 @@
 			</div>
 			<p class="where">
 				<Icon name="file" size={13} />To {describeTarget(
-					template.target,
+					app.captureTarget(template.target),
 				)}{#if date && template.parse && template.type === 'entry'}<span class="for"
 						><Icon name="calendar" size={13} />{shortDate(date)}</span
 					>{/if}

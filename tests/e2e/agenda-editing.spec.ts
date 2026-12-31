@@ -56,7 +56,7 @@ test.describe('a task’s notes', () => {
 		await page.keyboard.type('Two bags');
 		await page.keyboard.press('Escape');
 		await expect.poll(() => read(page, 'trip.org')).toBe(`${TASK}Two bags\n`);
-		await expect(row(page, 'Pack').getByLabel('Has notes')).toBeVisible();
+		await expect(row(page, 'Pack').getByRole('button', { name: /^Notes of/ })).toBeVisible();
 	});
 });
 
@@ -433,4 +433,97 @@ test('daily notes on the home page say which month they’re from', async ({ pag
 		dispatchEvent(new Event('focus'));
 	});
 	await expect(page.getByRole('link', { name: /Mar 5 Tuesday · 2024/i })).toBeVisible();
+});
+
+test('a task can be deleted from the agenda, and brought back', async ({ page, isMobile }) => {
+	const [pack, book] = [
+		`* TODO Pack\nSCHEDULED: <${day()}>\n** Socks\n`,
+		`* TODO Book\nSCHEDULED: <${day()}>\n`,
+	];
+	await folder(page, { 'trip.org': pack + book });
+	await agenda(page);
+	const undo = page.getByRole('button', { name: 'Undo' });
+	// From its details, everywhere.
+	await row(page, 'Pack').getByRole('button', { name: 'Edit “Pack”' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete task' }).click();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect(row(page, 'Pack')).toHaveCount(0);
+	await expect(page.getByText('Deleted: Pack (and a heading under it)')).toBeVisible();
+	await expect.poll(() => read(page, 'trip.org')).toBe(book);
+	await undo.click();
+	await expect(row(page, 'Pack')).toBeVisible();
+	await expect.poll(() => read(page, 'trip.org')).toBe(pack + book);
+	if (isMobile) return;
+	// With a mouse, from its row.
+	await row(page, 'Book').hover();
+	await row(page, 'Book').getByRole('button', { name: 'Delete “Book”' }).click();
+	await expect(row(page, 'Book')).toHaveCount(0);
+	await expect.poll(() => read(page, 'trip.org')).toBe(pack);
+});
+
+test('an undated task gets a date or a deadline in two clicks', async ({ page, isMobile }) => {
+	test.skip(isMobile, 'the row’s buttons are for a mouse; phones swipe');
+	await folder(page, { 'trip.org': '* TODO Pack\n* TODO Book\n' });
+	await agenda(page);
+	const dialog = page.getByRole('dialog');
+	await row(page, 'Pack')
+		.getByRole('button', { name: /^Schedule “Pack”/ })
+		.click();
+	await dialog.getByRole('button', { name: /^Tomorrow/ }).click();
+	await expect
+		.poll(async () => (await read(page, 'trip.org')).replace(/ \w{3}>/, '>'))
+		.toBe(`* TODO Pack\nSCHEDULED: <${day(1)}>\n* TODO Book\n`);
+	await row(page, 'Pack')
+		.getByRole('button', { name: /^Schedule “Pack”/ })
+		.click();
+	await dialog.getByRole('radio', { name: 'Deadline' }).click();
+	await dialog.getByRole('button', { name: /^Today/ }).click();
+	await expect
+		.poll(() => read(page, 'trip.org'))
+		.toMatch(
+			new RegExp(
+				`DEADLINE: <${day()} \\w{3}> SCHEDULED: <${day(1)} |SCHEDULED: <${day(1)} \\w{3}> DEADLINE: <${day()} `,
+			),
+		);
+
+	// In a task's details, the usual days are a click too.
+	await row(page, 'Book').click({ button: 'right', position: { x: 4, y: 4 } });
+	await dialog.getByRole('button', { name: 'Deadline: tomorrow' }).click();
+	await expect.poll(() => read(page, 'trip.org')).toMatch(/Book\nDEADLINE: <\S+ \w+>\n$/);
+	await expect(dialog.getByRole('button', { name: 'Deadline: tomorrow' })).toHaveCount(0);
+});
+
+test('the inbox can be one heading of a file: only that is to decide, and captures go there', async ({
+	page,
+}) => {
+	const todo = `* Work\n** TODO Report\n* Inbox\n** TODO Call Sam\n** Idea\n* Home\n** TODO Paint\n`;
+	await folder(page, { 'todo.org': todo });
+	await page.goto('app#/settings/tasks');
+	const file = page.getByLabel('Inbox file');
+	await file.fill('todo.org');
+	await file.press('Enter');
+	await expect(page.getByText('4 undecided in todo.org')).toBeVisible();
+	const heading = page.getByLabel('Under heading');
+	await heading.fill('inbox');
+	await heading.press('Enter');
+	await expect(heading).toHaveValue('Inbox');
+	await expect(page.getByText('2 undecided under “Inbox” in todo.org')).toBeVisible();
+	await expect(page.getByText('Captured here: Task')).toBeVisible();
+
+	await page.goto('app#/review');
+	await expect(page.getByText('2 things in the inbox.')).toBeVisible();
+
+	await page.goto('app#/');
+	await page.keyboard.press('ControlOrMeta+Alt+c');
+	const sheet = page.getByRole('dialog');
+	await sheet.getByRole('radio', { name: /Task/ }).click();
+	await expect(sheet.getByText('To todo.org → Inbox')).toBeVisible();
+	await sheet.getByRole('textbox').first().fill('Buy paint');
+	await page.keyboard.press('ControlOrMeta+Enter');
+	await expect
+		.poll(() => read(page, 'todo.org'))
+		.toBe(todo.replace('** Idea\n', '** Idea\n** TODO Buy paint\n'));
+	await page.goto('app#/triage');
+	await expect(page.locator('main')).toContainText('Call Sam');
+	await expect(page.locator('main')).not.toContainText('Report');
 });

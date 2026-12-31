@@ -2,14 +2,12 @@
 	// What's written under a heading, in its sheet: read it with its checkboxes
 	// and links working, or type in it. Typing saves as it goes, like the
 	// source editor, as the smallest change to the file.
-	import type { OrgNode, Section } from 'uniorg';
 	import { tick, untrack } from 'svelte';
-	import { endOf, entryTextSpan, startOf } from '$lib/org';
 	import { autogrow } from '../actions/autogrow';
 	import { keepBoth, keepDraft } from '../drafts';
 	import Icon from '../components/Icon.svelte';
 	import { app } from '../state.svelte';
-	import Blocks from './OrgBlocks.svelte';
+	import EntryText from './EntryText.svelte';
 	import { enterInList, toggleItem, type TextEdit } from './list-typing';
 
 	let {
@@ -38,29 +36,6 @@
 	/** Typed, and not saved yet. */
 	let dirty = false;
 	let timer: ReturnType<typeof setTimeout> | null = null;
-
-	/** The text's own blocks, from the file's tree. */
-	const nodes = $derived.by((): OrgNode[] => {
-		void app.rev;
-		const file = app.vault.file(path);
-		const span =
-			file && entryTextSpan(file.source, pos, file.index.keywords, app.logSettings.logIntoDrawer);
-		const tree = span && app.tree(path);
-		if (!tree) return [];
-		const find = (list: readonly OrgNode[]): Section | null => {
-			for (const n of list) {
-				if (n.type !== 'section') continue;
-				const h = n.children.find((c) => c.type === 'headline');
-				if (h && startOf(h) === pos) return n;
-				const inner = find(n.children as OrgNode[]);
-				if (inner) return inner;
-			}
-			return null;
-		};
-		return ((find(tree.children as OrgNode[])?.children ?? []) as OrgNode[]).filter(
-			(n) => n.type !== 'headline' && n.type !== 'section' && endOf(n) > span.from,
-		);
-	});
 
 	function save(): boolean {
 		if (timer) clearTimeout(timer);
@@ -175,7 +150,7 @@
 				if (link && !link.hasAttribute('target')) onfollow();
 			}}
 		>
-			<Blocks {nodes} ctx={{ path, levelOffset: 1, interactive: true }} />
+			<EntryText {path} {pos} />
 		</div>
 	{:else}
 		<button type="button" class="add" onclick={edit}

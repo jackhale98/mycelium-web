@@ -112,7 +112,8 @@
 			enterkeyhint="send"
 		/>
 		<span class="hint" aria-hidden="true"
-			>{first ? `${first.name} → ${describeTarget(first.target)}` : ''} <kbd>↵</kbd></span
+			>{first ? `${first.name} → ${describeTarget(app.captureTarget(first.target))}` : ''}
+			<kbd>↵</kbd></span
 		>
 		<button type="button" class="pick" aria-label="Capture with a template" onclick={more}
 			><Icon name="chevronDown" size={16} /></button

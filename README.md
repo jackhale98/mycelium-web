@@ -92,7 +92,7 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   (tap × to keep words as they are); it works in the agenda's "Add a task…"
   field and any capture template set to read it.
 - **Inbox triage and weekly review:** the inbox (a file, `inbox.org` by
-  default) is processed one card at a time: done, schedule, state, refile,
+  default, or just one heading of a file you already have) is processed one card at a time: done, schedule, state, refile,
   delete (with undo) or later, by tap, swipe or key. The weekly review walks
   the inbox, overdue, the next 7 days, waiting tasks, stuck projects,
   slipped habits and what got done; Home shows when you last did it.
@@ -118,6 +118,11 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   (category, `Sched. 2x` or `In 3 d.`, `TODO [#A]` and the heading,
   `:tags:`); tick one to finish it, tap its date to move it, or open it to
   read, tick off and write its notes.
+  The notes icon on a task opens what's written under it right there,
+  checkboxes and links included. With a mouse, right-click a task or heading
+  anywhere for all its details (Shift + right-click for the browser's menu).
+  A row's buttons date it (scheduled or deadline, a click for the usual days)
+  or delete it, which can be undone.
 - **Graph** of the whole vault or the neighbourhood of a note, with a
   random note to wander from.
 - **Git, not a sync service.** Edits autosave to the working tree; you review

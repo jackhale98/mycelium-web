@@ -12,6 +12,7 @@
 	import HeadingActions from './HeadingActions.svelte';
 	import Inline from './OrgInline.svelte';
 	import TodoChip from './TodoChip.svelte';
+	import { details } from '../actions/details';
 	import { arrange, grip } from './arrange.svelte';
 	import type { RenderContext } from './context';
 	import { folds, type Visibility } from '../folds.svelte';
@@ -96,6 +97,12 @@
 			: null;
 	});
 
+	/** On the heading or its dates. A read-only excerpt's places aren't the file's. */
+	const rightClick = (node: HTMLElement) =>
+		ctx.interactive
+			? details(node, { open: () => (app.headingSheet = { path: ctx.path, pos: offset }) })
+			: undefined;
+
 	const when = (raw: string) => {
 		const ts = parseTimestamp(raw);
 		return ts ? `${tsLabel(ts)}${ts.repeater ? ` · repeats ${ts.repeater}` : ''}` : raw;
@@ -146,7 +153,7 @@
 {/if}
 
 {#snippet headingRow(h: Headline)}
-	<div class="heading-row">
+	<div class="heading-row" use:rightClick>
 		<button
 			type="button"
 			class="fold"
@@ -191,7 +198,7 @@
 				class:on={editing}
 				aria-expanded={editing}
 				aria-label="Edit heading: state, priority, tags and dates"
-				title="State, priority, tags, dates"
+				title="State, priority, tags, dates (right-click the heading for everything)"
 				onclick={() => {
 					// Phones get the bottom sheet; wider screens the inline tray.
 					if (matchMedia('(max-width: 720px)').matches)
@@ -222,7 +229,7 @@
 
 {#snippet planningRow()}
 	{#if planning}
-		<div class="planning">
+		<div class="planning" use:rightClick>
 			{#each ['DEADLINE', 'SCHEDULED', 'CLOSED'] as const as kind (kind)}
 				{@const ts = dates[kind]}
 				{#if ts}

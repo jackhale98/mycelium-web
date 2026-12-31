@@ -19,6 +19,7 @@ export const SWIPE_LABELS: Record<SwipeChoice, string> = {
 	priority: 'Priority',
 	refile: 'Refile',
 	archive: 'Archive',
+	delete: 'Delete',
 };
 
 export function swipeFor(
@@ -92,6 +93,13 @@ export function swipeFor(
 						void app.archive(path, pos).then((r) => {
 							if ('error' in r) app.say(`Couldn’t archive it: ${r.error}`);
 						}),
+				};
+			case 'delete':
+				return {
+					label: 'Delete',
+					icon: 'trash',
+					tone: 'warn',
+					run: () => app.deleteHeading(path, pos),
 				};
 		}
 	};

@@ -118,6 +118,7 @@ function template(v: unknown, i: number): CaptureTemplate {
 		t.heading === null || t.heading === undefined ? null : str(t.heading, `${where}'s heading`);
 	let target: CaptureTarget;
 	if (t.kind === 'node') target = { kind: 'node' };
+	else if (t.kind === 'inbox') target = { kind: 'inbox' };
 	else if (t.kind === 'daily') target = { kind: 'daily', heading };
 	else if (t.kind === 'file') {
 		const path = str(t.path, `${where}'s file`);

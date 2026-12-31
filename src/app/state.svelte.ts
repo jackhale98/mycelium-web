@@ -17,6 +17,7 @@ import {
 	DEFAULT_CAPTURE_TEMPLATES,
 	expandTemplate,
 	shapeCapture,
+	type CaptureTarget,
 	type CaptureTemplate,
 	changeTodoState,
 	detectLogSettings,
@@ -127,7 +128,7 @@ import { folds } from './folds.svelte';
 import { forgetNoted, notedEdits, putBack, Unsaved } from './unsaved';
 import { href } from './router.svelte';
 import { TabLink, type TabMessage } from './tabs';
-import { inboxEntries } from './inbox';
+import { inboxEntries, under } from './inbox';
 import { slugify } from './util';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -163,6 +164,7 @@ export const SWIPE_CHOICES = [
 	'priority',
 	'refile',
 	'archive',
+	'delete',
 ] as const;
 export type SwipeChoice = (typeof SWIPE_CHOICES)[number];
 export const DEFAULT_SWIPE_TRAY: SwipeChoice[] = ['schedule', 'note'];
@@ -1695,7 +1697,7 @@ class AppState {
 			values: input.values,
 			link: input.link,
 		};
-		const target = template.target;
+		const target = this.captureTarget(template.target);
 		if (target.kind === 'node') {
 			const body = shapeCapture(expandTemplate(template.template, ctx), template.type);
 			const title = (input.title ?? '').replace(/\s+/g, ' ').trim() || body.split('\n')[0]!.trim();
@@ -1711,7 +1713,9 @@ class AppState {
 			this.ensureDaily(now.date);
 			path = this.dailyPath(now.date);
 		} else {
-			path = nodePath(this.layout, target.path.replace(/^\/+/, ''));
+			path =
+				(template.target.kind === 'inbox' && this.inboxPath) ||
+				nodePath(this.layout, target.path.replace(/^\/+/, ''));
 			if (!this.vault.file(path)) {
 				const name = path
 					.split('/')
@@ -2337,19 +2341,78 @@ class AppState {
 	/** Delete a heading and everything under it, undoable for a few seconds. */
 	deleteHeading(path: string, offset: number) {
 		const title = this.#headingTitle(path, offset);
-		const kw = this.vault.file(path)?.index.keywords;
+		const file = this.vault.file(path);
+		const kw = file?.index.keywords;
+		// What goes with it, said: it may not show where it was deleted from.
+		const heads = file?.index.headlines ?? [];
+		const at = heads.findIndex((h) => h.pos === offset);
+		const next = heads.findIndex((h, i) => i > at && h.level <= heads[at]!.level);
+		const inside = at === -1 ? 0 : (next === -1 ? heads.length : next) - at - 1;
+		const too = inside
+			? ` (and ${inside === 1 ? 'a heading' : `${inside} headings`} under it)`
+			: '';
 		this.#undoable(
 			path,
-			`Deleted: ${title}`,
+			`Deleted: ${title}${too}`,
 			() => this.#edit(path, (src) => deleteSubtree(src, offset, kw), `Delete ${title}`),
 			'trash',
 		);
 	}
 
+	get #inboxFile(): string {
+		return (this.activeVault?.inbox || 'inbox.org').replace(/^\/+/, '');
+	}
+
+	/** The heading in the inbox file that's the inbox, or `null` for the whole file. */
+	get inboxHeading(): string | null {
+		return this.activeVault?.inboxHeading?.trim() || null;
+	}
+
+	/** Whether the inbox's heading (if it's one) is in its file yet: the first capture adds it. */
+	get inboxHeadingFound(): boolean {
+		const file = this.inboxPath ? this.vault.file(this.inboxPath) : null;
+		return !this.inboxHeading || !!(file && under(file.index.headlines, this.inboxHeading));
+	}
+
+	/**
+	 * Make a file, or one heading in it, the inbox. Capture templates that
+	 * filed into the inbox by its name go on filing into it.
+	 */
+	async setInbox(path: string, heading: string | null) {
+		const [was, wasUnder] = [this.#inboxFile, this.inboxHeading];
+		const same = (p: string) => p === was || nodePath(this.layout, p) === this.inboxPath;
+		const templates = this.activeVault?.captureTemplates;
+		const follow = templates?.map((t) =>
+			t.target.kind === 'file' && same(t.target.path) && (t.target.heading || null) === wasUnder
+				? { ...t, target: { kind: 'inbox' as const } }
+				: t,
+		);
+		// Typed in another case, it's still the heading there is.
+		const file = path.trim().replace(/^\/+/, '') || 'inbox.org';
+		const there = this.vault.file(file) ?? this.vault.file(nodePath(this.layout, file));
+		const name = heading?.trim() ?? '';
+		const titles = there?.index.headlines.map((h) => h.title) ?? [];
+		const known = titles.includes(name)
+			? name
+			: titles.find((t) => t.toLowerCase() === name.toLowerCase());
+		await this.updateVault({
+			inbox: file,
+			inboxHeading: known ?? name,
+			...(follow ? { captureTemplates: $state.snapshot(follow) as CaptureTemplate[] } : {}),
+		});
+	}
+
+	/** Where a template writes: the inbox is a file, and maybe a heading in it. */
+	captureTarget(target: CaptureTarget): Exclude<CaptureTarget, { kind: 'inbox' }> {
+		return target.kind === 'inbox'
+			? { kind: 'file', path: this.#inboxFile, heading: this.inboxHeading }
+			: target;
+	}
+
 	/** The inbox file (Settings → Tasks, `inbox.org` by default), when it exists. */
 	get inboxPath(): string | null {
 		void this.rev;
-		const want = (this.activeVault?.inbox || 'inbox.org').replace(/^\/+/, '');
+		const want = this.#inboxFile;
 		for (const p of [want, nodePath(this.layout, want)]) if (this.vault.file(p)) return p;
 		return null;
 	}
@@ -2360,7 +2423,8 @@ class AppState {
 		const file = path ? this.vault.file(path) : null;
 		if (!path || !file) return [];
 		const heads = file.index.headlines;
-		return inboxEntries(heads, file.index.keywords.doneKeywords).map((h) => {
+		const items = this.inboxHeading ? (under(heads, this.inboxHeading) ?? []) : heads;
+		return inboxEntries(items, file.index.keywords.doneKeywords).map((h) => {
 			const next = heads.find((o) => o.pos > h.pos)?.pos ?? file.source.length;
 			// The file may end on the heading's own line, with nothing under it.
 			const eol = file.source.indexOf('\n', h.pos);

@@ -26,6 +26,8 @@ export type CaptureType = 'entry' | 'item' | 'checkitem' | 'plain';
 export type CaptureTarget =
 	| { kind: 'daily'; heading: string | null }
 	| { kind: 'file'; path: string; heading: string | null }
+	/** The vault's inbox, wherever Settings says that is (a file, or a heading in one). */
+	| { kind: 'inbox' }
 	| { kind: 'node' };
 
 export interface CaptureTemplate {
@@ -60,8 +62,8 @@ export const DEFAULT_CAPTURE_TEMPLATES: CaptureTemplate[] = [
 		key: 't',
 		name: 'Task',
 		type: 'entry',
-		// The inbox, at the top level: each task one item to decide (triage, the weekly review).
-		target: { kind: 'file', path: 'inbox.org', heading: null },
+		// Each task one item to decide (triage, the weekly review).
+		target: { kind: 'inbox' },
 		template: '* TODO %?',
 		parse: true,
 	},
@@ -269,7 +271,7 @@ export function shapeCapture(text: string, type: CaptureType): string {
 const HEADLINE = /^(\*+)[ \t]+(.*?)(?:[ \t]+:[\w@#%:]+:)?[ \t]*\r?$/;
 
 /** Does a heading's title match `name`? Ignores a leading TODO keyword and priority. */
-function titleMatches(title: string, name: string): boolean {
+export function titleMatches(title: string, name: string): boolean {
 	const want = name.trim();
 	if (title === want) return true;
 	const bare = title.replace(/^[A-Z]+[ \t]+/, '').replace(/^\[#.\][ \t]+/, '');
@@ -375,6 +377,7 @@ export function applyTemplate(
 /** Where a template writes, in words. */
 export function describeTarget(target: CaptureTarget): string {
 	if (target.kind === 'node') return 'a new note';
+	if (target.kind === 'inbox') return 'the inbox';
 	const place = target.kind === 'daily' ? "today's daily note" : target.path;
 	return target.heading ? `${place} → ${target.heading}` : place;
 }

@@ -9,6 +9,10 @@
 	import { href } from '../router.svelte';
 	import { app } from '../state.svelte';
 	import { relativeDay } from '../util';
+	import { details } from '../actions/details';
+	import { OpenNotes } from '../task-notes.svelte';
+	import NotesButton from './NotesButton.svelte';
+	import TaskNotes from './TaskNotes.svelte';
 	import Icon from './Icon.svelte';
 
 	let {
@@ -132,6 +136,9 @@
 	let dragging = $state<AgendaItem | null>(null);
 	let over = $state<string | null>(null);
 	const plain = (title: string) => title.replace(/<[^>]*>/g, '').trim() || title;
+
+	const uid = $props.id();
+	const openNotes = new OpenNotes();
 </script>
 
 <div class="board-view">
@@ -184,9 +191,15 @@
 						}}
 					>
 						{#each cell.cards as card (`${card.file}:${card.pos}`)}
+							{@const notes = openNotes.of(card)}
+							{@const notesId = `${uid}-${card.pos}-${card.file}`.replace(/\s/g, '_')}
 							<li
 								class="card"
 								draggable="true"
+								use:details={{
+									open: () => (app.headingSheet = { path: card.file, pos: card.pos }),
+									links: true,
+								}}
 								data-file={card.file}
 								data-pos={card.pos}
 								ondragstart={(e) => {
@@ -233,6 +246,28 @@
 										{#if !columns.includes(card.todo!)}<option value={card.todo}>{card.todo}</option
 											>{/if}
 									</select>
+									{#if notes}
+										<NotesButton
+											title={plain(card.title)}
+											checklist={notes.checklist}
+											open={notes.open}
+											controls={notesId}
+											ontoggle={() => openNotes.toggle(card)}
+										/>
+									{/if}
+									<button
+										type="button"
+										class="edit date"
+										aria-haspopup="dialog"
+										aria-label={`Schedule “${plain(card.title)}”, or set a deadline`}
+										title="Schedule it, or set a deadline"
+										onclick={() =>
+											(app.quickSheet = {
+												kind: !card.scheduled && card.deadline ? 'deadline' : 'schedule',
+												path: card.file,
+												pos: card.pos,
+											})}><Icon name="calendar" size={15} /></button
+									>
 									<button
 										type="button"
 										class="edit"
@@ -243,6 +278,14 @@
 										><Icon name="edit" size={16} /></button
 									>
 								</div>
+								{#if notes?.open}
+									<TaskNotes
+										path={card.file}
+										pos={card.pos}
+										title={plain(card.title)}
+										id={notesId}
+									/>
+								{/if}
 							</li>
 						{/each}
 					</ul>
@@ -256,6 +299,9 @@
 </div>
 
 <style>
+	.edit.date + .edit {
+		margin-left: 0;
+	}
 	.board-view {
 		display: flex;
 		flex-direction: column;

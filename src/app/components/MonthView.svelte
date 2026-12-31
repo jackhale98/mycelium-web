@@ -16,6 +16,7 @@
 	import { app } from '../state.svelte';
 	import { onNewDay } from '../today.svelte';
 	import AgendaList from './AgendaList.svelte';
+	import { details } from '../actions/details';
 	import Icon from './Icon.svelte';
 
 	let {
@@ -447,6 +448,9 @@
 														data-file={item.file}
 														data-pos={item.pos}
 														data-kind={kind ?? ''}
+														use:details={{
+															open: () => (app.headingSheet = { path: item.file, pos: item.pos }),
+														}}
 														onclick={() => (selected = day.date)}
 														ondragstart={(e) => {
 															// Which item, from the element itself.

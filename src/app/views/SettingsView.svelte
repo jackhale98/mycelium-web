@@ -92,6 +92,17 @@
 	$effect(() => {
 		document.title = 'Settings · Mycelium';
 	});
+
+	/** The headings the inbox file has, to choose one. */
+	const inboxHeads = $derived.by(() => {
+		void app.rev;
+		const file = app.inboxPath ? app.vault.file(app.inboxPath) : null;
+		return [...new Set(file?.index.headlines.map((h) => h.title))];
+	});
+	/** The capture templates that file into the inbox, by name. */
+	const intoInbox = $derived(
+		app.captureTemplates.filter((t) => t.target.kind === 'inbox').map((t) => t.name),
+	);
 </script>
 
 <div class="page settings">
@@ -236,36 +247,69 @@
 		<section class="panel stack" aria-labelledby="inbox-h">
 			<h2 id="inbox-h">Inbox and weekly review</h2>
 			<p class="hint">
-				The inbox is a file whose top-level headings are things not yet decided (or, under a heading
-				captures are filed under, its sub-headings): <a href={href.triage()}>Process the inbox</a> goes
-				through them one at a time. The Task capture template collects there.
+				Things not yet decided: every open heading at the top of a file, or only what’s under one
+				heading of it. <a href={href.triage()}>Process the inbox</a> goes through them one at a time,
+				and the weekly review starts with them.
 			</p>
-			<label class="field"
-				><span>Inbox file</span>
-				<input
-					class="input"
-					list="s-inbox-files"
-					value={app.activeVault?.inbox ?? 'inbox.org'}
-					placeholder="inbox.org"
-					autocapitalize="off"
-					spellcheck="false"
-					onchange={(e) =>
-						settle(
-							e.currentTarget,
-							app.updateVault({ inbox: e.currentTarget.value.trim() }),
-							() => app.activeVault?.inbox ?? 'inbox.org',
-						)}
-				/>
-				<datalist id="s-inbox-files"
-					>{#each [...app.vault.files.keys()].sort() as p (p)}<option value={p}
-						></option>{/each}</datalist
-				>
-				<span class="hint"
-					>{app.inboxPath
-						? `${app.inbox.length} undecided in ${app.inboxPath}`
-						: 'No such file yet: it will count once it exists.'}</span
-				>
-			</label>
+			<div class="pair">
+				<label class="field"
+					><span>Inbox file</span>
+					<input
+						class="input"
+						list="s-inbox-files"
+						value={app.activeVault?.inbox || 'inbox.org'}
+						placeholder="inbox.org"
+						autocapitalize="off"
+						spellcheck="false"
+						onchange={(e) =>
+							settle(
+								e.currentTarget,
+								app.setInbox(e.currentTarget.value, app.inboxHeading),
+								() => app.activeVault?.inbox || 'inbox.org',
+							)}
+					/>
+					<datalist id="s-inbox-files"
+						>{#each [...app.vault.files.keys()].sort() as p (p)}<option value={p}
+							></option>{/each}</datalist
+					>
+				</label>
+				<label class="field"
+					><span>Under heading</span>
+					<input
+						class="input"
+						list="s-inbox-heads"
+						value={app.inboxHeading ?? ''}
+						placeholder="(the whole file)"
+						autocapitalize="off"
+						spellcheck="false"
+						onchange={(e) =>
+							settle(
+								e.currentTarget,
+								app.setInbox(app.activeVault?.inbox || 'inbox.org', e.currentTarget.value),
+								() => app.inboxHeading ?? '',
+							)}
+					/>
+					<datalist id="s-inbox-heads"
+						>{#each inboxHeads as h (h)}<option value={h}></option>{/each}</datalist
+					>
+				</label>
+			</div>
+			<p class="hint" role="status">
+				{#if !app.inboxPath}
+					No such file yet: the first capture makes it.
+				{:else if !app.inboxHeadingFound}
+					No heading “{app.inboxHeading}” in {app.inboxPath} yet: the first capture adds it.
+				{:else}
+					{app.inbox.length} undecided {app.inboxHeading ? `under “${app.inboxHeading}” in` : 'in'}
+					{app.inboxPath}.
+				{/if}
+				{#if intoInbox.length}
+					Captured here: {intoInbox.join(', ')}.
+				{:else}
+					No capture template files into it: choose “The inbox” for one in
+					<a href={href.settings('capture')}>Capture</a>.
+				{/if}
+			</p>
 			<fieldset class="waiting">
 				<legend>Waiting states (shown in the review's “Waiting on others”)</legend>
 				{#each app.vault.keywords.todoKeywords as k (k)}
@@ -689,6 +733,11 @@
 </div>
 
 <style>
+	.pair {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+		gap: 0.9rem;
+	}
 	/* Sections as tabs, wrapping so every one shows (on phones, two rows). */
 	.tabs {
 		position: sticky;

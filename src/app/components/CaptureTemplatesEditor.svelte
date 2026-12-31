@@ -8,6 +8,8 @@
 		type CaptureTemplate,
 		type CaptureType,
 	} from '$lib/org';
+	import { nodePath } from '$lib/vault/layout';
+	import { href } from '../router.svelte';
 	import { app, localNow } from '../state.svelte';
 	import Icon from './Icon.svelte';
 
@@ -79,10 +81,10 @@
 	function setTarget(t: CaptureTemplate, kind: string) {
 		const heading = 'heading' in t.target ? t.target.heading : null;
 		t.target =
-			kind === 'node'
-				? { kind: 'node' }
+			kind === 'node' || kind === 'inbox'
+				? { kind }
 				: kind === 'file'
-					? { kind: 'file', path: 'inbox.org', heading }
+					? { kind: 'file', path: '', heading }
 					: { kind: 'daily', heading };
 	}
 
@@ -96,7 +98,7 @@
 			key,
 			name: 'New template',
 			type: 'entry',
-			target: { kind: 'file', path: 'inbox.org', heading: null },
+			target: { kind: 'inbox' },
 			template: '* TODO %?\n%U',
 		});
 	}
@@ -106,13 +108,24 @@
 		[list[i], list[j]] = [list[j]!, list[i]!];
 	}
 
+	/** The headings there are where a template files things, to choose from. */
+	function headingsFor(t: CaptureTemplate): string[] {
+		const path =
+			t.target.kind === 'daily'
+				? app.dailyPath(localNow().date)
+				: t.target.kind === 'file'
+					? nodePath(app.layout, t.target.path.trim())
+					: '';
+		return [...new Set(app.vault.file(path)?.index.headlines.map((h) => h.title))];
+	}
+
 	async function save() {
 		if (problems.length || !app.mayEdit()) return;
 		const trimmed = list.map((t) => ({
 			...t,
 			name: t.name.trim(),
 			target:
-				t.target.kind === 'node'
+				t.target.kind === 'node' || t.target.kind === 'inbox'
 					? t.target
 					: {
 							...t.target,
@@ -157,7 +170,9 @@
 				<kbd>{t.key || '?'}</kbd>
 				<span class="sum"
 					><span class="title">{t.name || 'Untitled'}</span><span class="where"
-						>{TYPES.find((ty) => ty.value === t.type)?.label} → {describeTarget(t.target)}</span
+						>{TYPES.find((ty) => ty.value === t.type)?.label} → {describeTarget(
+							app.captureTarget(t.target),
+						)}</span
 					></span
 				>
 				<span class="chev" class:up={open.has(t.id)}><Icon name="chevronDown" size={16} /></span>
@@ -201,8 +216,9 @@
 					<label
 						><span>Into</span>
 						<select value={t.target.kind} onchange={(e) => setTarget(t, e.currentTarget.value)}>
+							<option value="inbox">The inbox</option>
 							<option value="daily">Today's daily note</option>
-							<option value="file">A file</option>
+							<option value="file">A file, or a heading in it</option>
 							<option value="node">A new note</option>
 						</select>
 					</label>
@@ -215,15 +231,22 @@
 							/></label
 						>
 					{/if}
-					{#if t.target.kind !== 'node'}
+					{#if t.target.kind === 'inbox'}
+						<p class="hint at">
+							Set in <a href={href.settings('tasks')}>Settings → Tasks</a>.
+						</p>
+					{:else if t.target.kind !== 'node'}
 						<label class="grow"
 							><span>Under heading</span><input
 								value={t.target.heading ?? ''}
 								placeholder="(top level)"
+								list={`cte-heads-${t.id}`}
 								oninput={(e) => {
-									if (t.target.kind !== 'node') t.target.heading = e.currentTarget.value;
+									if ('heading' in t.target) t.target.heading = e.currentTarget.value;
 								}}
-							/></label
+							/><datalist id={`cte-heads-${t.id}`}
+								>{#each headingsFor(t) as h (h)}<option value={h}></option>{/each}</datalist
+							></label
 						>
 					{/if}
 				</div>
@@ -272,7 +295,7 @@
 					>
 				{/if}
 				<div class="preview">
-					<span>Preview · into {describeTarget(t.target)}</span>
+					<span>Preview · into {describeTarget(app.captureTarget(t.target))}</span>
 					<pre>{preview(t)}</pre>
 				</div>
 			</div>

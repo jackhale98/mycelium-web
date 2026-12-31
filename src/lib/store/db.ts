@@ -40,6 +40,8 @@ export interface VaultRecord {
 	demoDay?: string;
 	/** The inbox file (relative to the vault): its top-level headings are undecided. */
 	inbox?: string;
+	/** Only what's under this heading of it is the inbox; the whole file when unset. */
+	inboxHeading?: string;
 	/** Keywords that mean "waiting on someone" for the weekly review. */
 	waitKeywords?: string[];
 	/** The day of the last finished weekly review, `YYYY-MM-DD`. */
