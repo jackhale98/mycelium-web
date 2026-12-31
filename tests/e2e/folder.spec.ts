@@ -2,6 +2,7 @@
 /// origin-private file system, which has the same handle API as a real folder.
 
 import { expect, test, type Page } from '@playwright/test';
+import { pickState } from '../support/task-state';
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'File System Access is Chromium-only');
 
@@ -40,7 +41,7 @@ test('open a folder, edit a note and see it written to disk', async ({ page }) =
 	await page.goto('app#/node/g1');
 	await expect(page.getByRole('heading', { level: 1, name: 'Garden' })).toBeVisible();
 	await page.getByRole('button', { name: /^TODO\. Change task state/ }).click();
-	await page.getByRole('menuitemradio', { name: 'DONE' }).click();
+	await pickState(page, 'DONE');
 
 	const read = () =>
 		page
@@ -109,7 +110,7 @@ const body = '* TODO Plant garlic\nIn autumn.\n\nText.\n\n* Later\nEnd.\n';
 
 async function done(page: Page) {
 	await page.getByRole('button', { name: /^TODO\. Change task state/ }).click();
-	await page.getByRole('menuitemradio', { name: 'DONE' }).click();
+	await pickState(page, 'DONE');
 }
 
 test('edits made outside the app show on coming back, and are merged, not overwritten', async ({
@@ -133,7 +134,7 @@ test('edits made outside the app show on coming back, and are merged, not overwr
 	await page.getByRole('button', { name: /^DONE\. Change task state/ }).waitFor();
 	await disk.write(merged.replace('* DONE Plant garlic', '* TODO Plant garlic and onions'));
 	await page.getByRole('button', { name: /^DONE\. Change task state/ }).click();
-	await page.getByRole('menuitemradio', { name: 'No state' }).click();
+	await pickState(page, 'No state');
 	await expect(page.getByText(/was changed outside Mycelium/)).toBeVisible();
 	const files = await disk.read();
 	expect(text(files['garden.org'])).toContain('* Plant garlic\n');

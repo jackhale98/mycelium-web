@@ -1,5 +1,5 @@
 /// A bottom sheet on phones (a modal <dialog>): while it's open the page
-/// behind it can't scroll, and pulling the sheet down closes it, from its
+/// behind it stays where it is (on any touch screen), and pulling the sheet down closes it, from its
 /// grip or anywhere in it whose content is scrolled to the top. Touches that
 /// start in a field, an editor or something scrolled down scroll as usual.
 /// Closing goes through dialog.close(), so each sheet's own onclose runs.
@@ -14,7 +14,7 @@ export function sheetGestures(node: HTMLDialogElement) {
 	// ---- the page behind stays still while the sheet is open ----
 	let unlock: (() => void) | null = null;
 	function lock() {
-		if (unlock || !phone()) return;
+		if (unlock || !(phone() || matchMedia('(pointer: coarse)').matches)) return;
 		const release = lockScroll();
 		unlock = () => {
 			release();

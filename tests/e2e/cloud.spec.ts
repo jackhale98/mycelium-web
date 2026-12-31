@@ -4,6 +4,7 @@
 /// PUBLIC_GIT_PROXY=https://sync.example.test (each test skips otherwise).
 
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { pickState } from '../support/task-state';
 import { FakeDav } from '../support/fake-dav';
 import { FakeGraph } from '../support/fake-graph';
 import { garden, markDone, openDavVault, ready, relayDav, switchTo } from '../support/webdav-vault';
@@ -355,7 +356,7 @@ test('waits as long as a busy server asks, and keeps the edits', async ({ page }
 	await page.waitForTimeout(500);
 	asked = 0;
 	await page.getByRole('button', { name: /^DONE\. Change task state/ }).click();
-	await page.getByRole('menuitemradio', { name: 'No state' }).click();
+	await pickState(page, 'No state');
 	await page.waitForTimeout(8000);
 	expect(asked).toBe(0);
 	// Asked for by hand, it goes ahead.

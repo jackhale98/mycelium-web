@@ -145,6 +145,7 @@
 								<TodoChip
 									keyword={current.todo}
 									config={app.vault.file(current.path)?.index.keywords ?? app.vault.keywords}
+									at={{ path: current.path, pos: current.pos }}
 									onchange={(next) => app.setTodo(current.path, current.pos, next)}
 								/>
 							{/if}

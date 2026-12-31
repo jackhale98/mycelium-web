@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
+import { pickState } from '../support/task-state';
 
 const MYCELIAL = '8f3a2c1e-6b4d-4e2a-9c7f-1a2b3c4d5e01';
 const PROJECT = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c12';
@@ -59,13 +60,20 @@ test('toggling a checkbox updates the progress cookie', async ({ page, isMobile 
 	if (!isMobile) await expect(page.getByLabel('1 uncommitted')).toBeVisible();
 });
 
-test('completing a task stamps CLOSED', async ({ page }) => {
+test('completing a task stamps CLOSED', async ({ page, isMobile }) => {
 	await open(page, `app#/node/${PROJECT}`);
-	// The keyword opens a menu of every state, the current one checked.
 	await page
 		.getByRole('button', { name: /^TODO\. Change task state/ })
 		.first()
 		.click();
+	if (isMobile) {
+		// A sheet of every state.
+		await pickState(page, 'DONE');
+		await expect(page.getByRole('dialog', { name: 'State' })).toBeHidden();
+		await expect(page.getByText(/^Closed /)).toBeVisible();
+		return;
+	}
+	// A menu of every state, the current one checked.
 	const menu = page.getByRole('menu', { name: 'Task state' });
 	await expect(menu.getByRole('menuitemradio', { name: 'TODO' })).toHaveAttribute(
 		'aria-checked',
@@ -79,7 +87,9 @@ test('completing a task stamps CLOSED', async ({ page }) => {
 
 test('the agenda keyword menu: Escape closes it unchanged, a pick sets the state', async ({
 	page,
+	isMobile,
 }) => {
+	test.skip(isMobile, 'a sheet on a phone');
 	await open(page, 'app#/agenda');
 	await page
 		.getByRole('radiogroup', { name: 'Agenda view' })

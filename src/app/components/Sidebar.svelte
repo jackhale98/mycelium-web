@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { serviceLabel } from '$lib/sync/services';
+	import { lightDismiss } from '../actions/light-dismiss';
 	import { href, router } from '../router.svelte';
 	import { app, TEXT_SIZES, type ThemeChoice } from '../state.svelte';
 	import { todayDate } from '../today.svelte';
@@ -9,6 +10,7 @@
 	import GitControl from './GitControl.svelte';
 
 	const today = $derived(todayDate());
+	let sizeButton: HTMLButtonElement | undefined = $state();
 	const route = $derived(router.route);
 
 	const nav = $derived<
@@ -160,11 +162,12 @@
 			<button
 				type="button"
 				class="aa"
+				bind:this={sizeButton}
 				popovertarget="text-size-pop"
 				aria-label="Aa: text size"
 				title="Text size">Aa</button
 			>
-			<div id="text-size-pop" class="text-pop" popover>
+			<div id="text-size-pop" class="text-pop" popover use:lightDismiss={{ opener: sizeButton }}>
 				<p class="pop-title" id="tsp-label">Text size</p>
 				<div class="sizes" role="radiogroup" aria-labelledby="tsp-label">
 					{#each TEXT_SIZES as s (s.value)}

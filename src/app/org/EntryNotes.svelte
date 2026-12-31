@@ -87,7 +87,7 @@
 			editing = true;
 			await tick();
 		}
-		area?.focus();
+		area?.focus({ preventScroll: true });
 		area?.setSelectionRange(text.length, text.length);
 	}
 	$effect(() => {

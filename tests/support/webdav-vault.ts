@@ -1,6 +1,7 @@
 /// A WebDAV vault in the app, with a simulated server behind the sync relay
 /// (needs a build with PUBLIC_GIT_PROXY=https://sync.example.test).
 
+import { pickState } from './task-state';
 import { expect, type BrowserContext, type Page } from '@playwright/test';
 import { FakeDav, type DavReply } from './fake-dav';
 
@@ -68,7 +69,7 @@ export async function markDone(page: Page) {
 		.getByRole('button', { name: /^TODO\. Change task state/ })
 		.first()
 		.click();
-	await page.getByRole('menuitemradio', { name: 'DONE' }).click();
+	await pickState(page, 'DONE');
 	await expect(
 		page.getByRole('button', { name: /^DONE\. Change task state/ }).first(),
 	).toBeVisible();

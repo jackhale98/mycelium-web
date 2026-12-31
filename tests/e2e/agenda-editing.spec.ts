@@ -2,53 +2,9 @@
 /// and exactly what's written to the file.
 
 import { expect, test, type Page } from '@playwright/test';
+import { day, folder, read } from '../support/folder';
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'File System Access is Chromium-only');
-
-type Files = Record<string, string>;
-
-/** Open the app on a folder holding `files`. */
-async function folder(page: Page, files: Files) {
-	await page.addInitScript((files: Files) => {
-		const w = window as unknown as {
-			showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>;
-		};
-		w.showDirectoryPicker = async () => {
-			const opfs = await navigator.storage.getDirectory();
-			const root = await opfs.getDirectoryHandle('notes', { create: true });
-			for (const [name, text] of Object.entries(files)) {
-				const out = await (await root.getFileHandle(name, { create: true })).createWritable();
-				await out.write(text);
-				await out.close();
-			}
-			return root;
-		};
-	}, files);
-	await page.goto('app#/vaults');
-	await expect(page.locator('#myc-loader')).toHaveCount(0, { timeout: 15_000 });
-	await page.getByRole('button', { name: 'Choose folder…' }).click();
-	await expect(page.getByRole('heading', { level: 1, name: /^Good / })).toBeVisible();
-}
-
-/** What's on disk (nothing while the file is being written, or isn't there). */
-const read = (page: Page, name: string) =>
-	page.evaluate(async (name) => {
-		try {
-			const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('notes');
-			return await (await (await root.getFileHandle(name)).getFile()).text();
-		} catch {
-			return '';
-		}
-	}, name);
-
-/** A day from today, as org writes it. */
-const day = (from = 0) => {
-	const d = new Date();
-	d.setDate(d.getDate() + from);
-	return [d.getFullYear(), d.getMonth() + 1, d.getDate()]
-		.map((n) => String(n).padStart(2, '0'))
-		.join('-');
-};
 
 const agenda = async (page: Page, view?: string) => {
 	await page.goto('app#/agenda');
@@ -127,23 +83,129 @@ test('a row reads as org’s agenda line: when, category, TODO [#A] the heading,
 	).toBeVisible();
 });
 
-test('one tap marks a task done, and another opens it again', async ({ page }) => {
+/** Swipe a row sideways, as a finger does. */
+async function swipe(page: Page, title: string, dx: number) {
+	const box = (await row(page, title).boundingBox())!;
+	const y = box.y + box.height / 2;
+	const from = dx > 0 ? box.x + 40 : box.x + box.width - 40;
+	const cdp = await page.context().newCDPSession(page);
+	const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', x?: number) =>
+		cdp.send('Input.dispatchTouchEvent', {
+			type,
+			touchPoints: x === undefined ? [] : [{ x, y }],
+		});
+	await touch('touchStart', from);
+	for (let i = 1; i <= 8; i += 1) await touch('touchMove', from + (dx * i) / 8);
+	await touch('touchEnd');
+}
+
+test('a swipe right marks a task done, and another opens it again', async ({ page, isMobile }) => {
+	test.skip(!isMobile, 'touch');
 	await folder(page, { 'work.org': `* TODO Review\nSCHEDULED: <${day()}>\n` });
 	await agenda(page);
-	await page.getByRole('checkbox', { name: 'Complete “Review”' }).click();
+	await expect(page.getByRole('checkbox')).toHaveCount(0);
+	await swipe(page, 'Review', 260);
 	await expect.poll(() => read(page, 'work.org')).toContain('* DONE Review');
-	const done = page.getByRole('checkbox', { name: 'Complete “Review”' });
-	await expect(done).toBeChecked();
-	await done.click();
+	await swipe(page, 'Review', 260);
 	await expect.poll(() => read(page, 'work.org')).toContain('* TODO Review');
 });
 
-test('a later repeat can’t be ticked off in place of the next one', async ({ page }) => {
-	await folder(page, { 'work.org': `* TODO Stretch\nSCHEDULED: <${day()} +1d>\n` });
+test('a later repeat can’t be ticked off in place of the next one', async ({ page, isMobile }) => {
+	test.skip(!isMobile, 'touch');
+	const text = `* TODO Stretch\nSCHEDULED: <${day()} +1d>\n`;
+	await folder(page, { 'work.org': text });
 	await agenda(page, 'Week');
 	await page.getByRole('button', { name: 'Next week' }).click();
 	await expect(row(page, 'Stretch')).toHaveCount(7);
-	await expect(page.getByRole('checkbox', { name: 'Complete “Stretch”' })).toHaveCount(0);
+	const box = (await row(page, 'Stretch').first().boundingBox())!;
+	const cdp = await page.context().newCDPSession(page);
+	const at = (x: number) => [{ x, y: box.y + box.height / 2 }];
+	await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(box.x + 40) });
+	for (const x of [80, 160, 240, 300])
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(box.x + x) });
+	await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+	await page.waitForTimeout(500);
+	expect(await read(page, 'work.org')).toBe(text);
+});
+
+/** Enough tasks to scroll through. */
+const many = () =>
+	Array.from({ length: 40 }, (_, i) => `* TODO Task ${i + 1}\nSCHEDULED: <${day()}>\n`).join('');
+
+test('adding a note to a task leaves the agenda where it was', async ({ page, isMobile }) => {
+	test.skip(!isMobile, 'the page itself scrolls on a phone');
+	await folder(page, { 'work.org': many() });
+	await agenda(page);
+	await row(page, 'Task 25').scrollIntoViewIfNeeded();
+	await page.evaluate(() => window.scrollBy({ top: 200, behavior: 'instant' }));
+	const before = await page.evaluate(() => window.scrollY);
+	expect(before).toBeGreaterThan(300);
+	await page.getByRole('button', { name: 'Edit “Task 25”' }).click();
+	await page.getByRole('button', { name: 'Add a note…' }).click();
+	const notes = page.getByRole('textbox', { name: 'Notes' });
+	await expect(notes).toBeFocused();
+	// iOS scrolls the page behind to bring the field into view, whatever the page says.
+	await page.evaluate(() => window.scrollBy({ top: 260, behavior: 'instant' }));
+	await notes.fill('Ask about the date');
+	await page.getByRole('button', { name: 'Done', exact: true }).click();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+	await expect(row(page, 'Task 25')).toBeInViewport();
+	await expect.poll(() => read(page, 'work.org')).toContain('Ask about the date');
+	// And the page is the reader's to scroll again.
+	await page.touchscreen.tap(200, 300);
+	await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+	await page.waitForTimeout(300);
+	expect(await page.evaluate(() => window.scrollY)).toBe(0);
+});
+
+test('on a phone, the keyword opens the State sheet, and it can be left unchanged', async ({
+	page,
+	isMobile,
+}) => {
+	test.skip(!isMobile, 'touch');
+	await folder(page, { 'work.org': many() });
+	await agenda(page);
+	const chip = row(page, 'Task 7').getByRole('button', { name: /^TODO\. Change task state/ });
+	const sheet = page.getByRole('dialog', { name: 'State' });
+	await chip.tap();
+	await expect(sheet).toBeVisible();
+	await sheet.getByRole('button', { name: 'Close' }).tap();
+	await expect(sheet).toBeHidden();
+	// A tap outside does too.
+	await chip.tap();
+	await expect(sheet).toBeVisible();
+	await page.touchscreen.tap(200, 40);
+	await expect(sheet).toBeHidden();
+	expect(await read(page, 'work.org')).toBe(many());
+	await chip.tap();
+	await sheet.getByRole('button', { name: /^DONE/ }).tap();
+	await expect(sheet).toBeHidden();
+	await expect.poll(() => read(page, 'work.org')).toContain('* DONE Task 7');
+});
+
+test('with a mouse, the keyword’s menu closes on a click outside, on its button and on scrolling', async ({
+	page,
+	isMobile,
+}) => {
+	test.skip(isMobile, 'a mouse');
+	await folder(page, { 'work.org': many() });
+	await agenda(page);
+	const chip = row(page, 'Task 7').getByRole('button', { name: /^TODO\. Change task state/ });
+	const menu = page.getByRole('menu', { name: 'Task state' });
+	await chip.click();
+	await expect(menu).toBeVisible();
+	await chip.click();
+	await expect(menu).toBeHidden();
+	await chip.click();
+	await expect(menu).toBeVisible();
+	await page.getByRole('heading', { level: 1 }).click();
+	await expect(menu).toBeHidden();
+	await chip.click();
+	await expect(menu).toBeVisible();
+	await page.mouse.wheel(0, 200);
+	await expect(menu).toBeHidden();
+	expect(await read(page, 'work.org')).toBe(many());
 });
 
 test('a task is added to a day from the week, and its text can still name another', async ({

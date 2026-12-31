@@ -1,24 +1,31 @@
 <script lang="ts">
-	// A heading's TODO keyword. Tapped, it opens a menu of every state (and
+	// A heading's TODO keyword. Clicked, it opens a menu of every state (and
 	// none) to pick from; the menu is in the page's top layer, so rows that
-	// slide or clip their content don't cut it off.
+	// slide or clip their content don't cut it off. On a touch screen it opens
+	// the State sheet instead, like everything else there: it stays put, and
+	// closes with a tap outside, its × or a pull down.
 	import { tick } from 'svelte';
 	import type { KeywordConfig } from '$lib/org';
+	import { lightDismiss } from '../actions/light-dismiss';
 	import { app } from '../state.svelte';
 	import { keywordTone } from '../util';
 
 	let {
 		keyword,
 		config,
+		at,
 		onchange,
 	}: {
 		keyword: string;
 		config: KeywordConfig;
+		/** The heading it belongs to (for the State sheet). */
+		at?: { path: string; pos: number } | undefined;
 		onchange?: ((next: string | null) => void) | undefined;
 	} = $props();
 
 	const tone = $derived(keywordTone(keyword, config, app.keywordTones));
 	const uid = $props.id();
+	const sheet = $derived(!!at && matchMedia('(pointer: coarse)').matches);
 	let button: HTMLButtonElement | undefined = $state();
 	let menu: HTMLSpanElement | undefined = $state();
 	let open = $state(false);
@@ -43,7 +50,9 @@
 		menu.showPopover();
 		await tick();
 		const current = menu.querySelector<HTMLElement>('[aria-checked="true"]');
-		(current ?? menu.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus();
+		(current ?? menu.querySelector<HTMLElement>('[role="menuitemradio"]'))?.focus({
+			preventScroll: true,
+		});
 	}
 
 	function pick(value: string | null) {
@@ -75,12 +84,13 @@
 		class="kw {tone}"
 		title="Change state"
 		aria-label={`${keyword}. Change task state`}
-		aria-haspopup="menu"
-		aria-expanded={open}
-		aria-controls={`${uid}-menu`}
+		aria-haspopup={sheet ? 'dialog' : 'menu'}
+		aria-expanded={sheet ? undefined : open}
+		aria-controls={sheet ? undefined : `${uid}-menu`}
 		onclick={(e) => {
 			e.stopPropagation();
-			if (open) menu?.hidePopover();
+			if (sheet && at) app.quickSheet = { kind: 'state', ...at };
+			else if (open) menu?.hidePopover();
 			else void show();
 		}}>{keyword}</button
 	>
@@ -92,6 +102,7 @@
 		role="menu"
 		tabindex="-1"
 		aria-label="Task state"
+		use:lightDismiss={{ opener: button, scroll: true }}
 		style:left="{place.left}px"
 		style:top="{place.top}px"
 		ontoggle={(e) => (open = e.newState === 'open')}

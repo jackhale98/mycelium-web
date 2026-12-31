@@ -373,6 +373,7 @@
 						<TodoChip
 							keyword={node.todo}
 							config={keywords}
+							at={{ path: node.file, pos: node.pos }}
 							onchange={(next) => app.setTodo(node.file, node.pos, next)}
 						/>
 					{/if}

@@ -2,6 +2,7 @@
 	import { autogrow } from '../actions/autogrow';
 	import { closeOnBackdrop } from '../actions/close-on-backdrop';
 	import { composing } from '../actions/keys';
+	import { letPageMove } from '../actions/scroll-lock';
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import Icon from '../components/Icon.svelte';
@@ -50,6 +51,7 @@
 	function openEditor() {
 		if (!target || !saveTitle()) return;
 		const to = app.editHeading(target.path, target.pos);
+		letPageMove();
 		close();
 		router.go(to);
 	}
@@ -58,6 +60,7 @@
 	function goTo() {
 		if (!target || !saveTitle()) return;
 		const to = app.headingHref(target.path, target.pos);
+		letPageMove();
 		close();
 		app.editing = false;
 		router.go(to);

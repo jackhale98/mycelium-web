@@ -20,7 +20,7 @@
 		timestampDates,
 		type OrgTimestamp,
 	} from '$lib/org';
-	import { keywordTone, shortDate } from '../util';
+	import { shortDate } from '../util';
 	import Icon from './Icon.svelte';
 	import { swipeFor } from '../swipe';
 	import SwipeRow from './SwipeRow.svelte';
@@ -63,7 +63,7 @@
 	}
 	/**
 	 * A later repeat of a task whose turn comes first: marking it done would
-	 * tick off that earlier one, so there's no circle to tap here.
+	 * tick off that earlier one, so swiping it doesn't.
 	 */
 	const repeatAhead = (stamp: AgendaStamp | null) =>
 		!!stamp?.ts.repeater && date > today && stamp.ts.date !== date;
@@ -215,7 +215,7 @@
 	{@const notes = notesOf(item)}
 	{@const appt = shownAppointment(item, stamp)}
 	<li class="row">
-		<SwipeRow main={swipe.main} actions={swipe.actions}>
+		<SwipeRow main={repeatAhead(stamp) ? null : swipe.main} actions={swipe.actions}>
 			<!-- A long press is a touch shortcut for the row's Edit button. -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
@@ -234,23 +234,6 @@
 					}
 				}}
 			>
-				{#if item.todo && !repeatAhead(stamp)}
-					<button
-						type="button"
-						class={`tick ${keywordTone(item.todo, keywordsFor(item.file), app.keywordTones)}`}
-						role="checkbox"
-						aria-checked={done}
-						aria-label={`Complete “${item.title}”`}
-						title={done ? 'Reopen' : 'Mark it done'}
-						onclick={() =>
-							done ? app.reopenTask(item.file, item.pos) : app.completeTask(item.file, item.pos)}
-						><span class="ring"><Icon name="check" size={13} /></span></button
-					>
-				{:else}
-					<span class="tick plain" aria-hidden="true"
-						><Icon name={item.todo ? 'repeat' : 'calendar'} size={16} /></span
-					>
-				{/if}
 				<!-- In org's order: TODO [#A] the heading. -->
 				<div class="main">
 					{#if item.todo}
@@ -258,6 +241,7 @@
 							><TodoChip
 								keyword={item.todo}
 								config={keywordsFor(item.file)}
+								at={{ path: item.file, pos: item.pos }}
 								onchange={(next) => app.setTodo(item.file, item.pos, next)}
 							/></span
 						>
@@ -375,7 +359,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.6rem;
-		padding: 0.15rem 0 0.15rem 0.2rem;
+		padding: 0.15rem 0;
 		color: var(--text-faint);
 		font-size: 0.75rem;
 		font-variant-numeric: tabular-nums;
@@ -429,11 +413,11 @@
 	}
 	.item {
 		display: grid;
-		grid-template-columns: 2.4rem minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr) auto;
 		grid-template-areas:
-			'tick main end'
-			'tick meta end'
-			'tick habit habit';
+			'main end'
+			'meta end'
+			'habit habit';
 		align-items: start;
 		gap: 0.15rem 0;
 		padding: 0.6rem 0;
@@ -441,65 +425,6 @@
 	}
 	.row:last-child .item {
 		border-bottom: 0;
-	}
-	/* The circle marks it done, in the colour of its state. */
-	.tick {
-		grid-area: tick;
-		display: grid;
-		place-items: center;
-		width: 2.5rem;
-		height: 2.5rem;
-		margin: -0.5rem 0 -0.5rem -0.6rem;
-		padding: 0;
-		border: 0;
-		border-radius: 50%;
-		background: none;
-		color: var(--text-muted);
-		cursor: pointer;
-	}
-	.tick.plain {
-		color: var(--text-faint);
-		cursor: default;
-	}
-	.tick.todo {
-		color: var(--todo);
-	}
-	.tick.next {
-		color: var(--next);
-	}
-	.tick.wait {
-		color: var(--wait);
-	}
-	.tick.done {
-		color: var(--done);
-	}
-	.ring {
-		display: grid;
-		place-items: center;
-		width: 1.2rem;
-		height: 1.2rem;
-		border: 1.5px solid currentColor;
-		border-radius: 50%;
-		transition: background-color 0.15s var(--ease);
-	}
-	.ring :global(svg) {
-		opacity: 0;
-		stroke-width: 2.75;
-		transition: opacity 0.15s var(--ease);
-	}
-	.tick:hover .ring {
-		background: color-mix(in oklab, currentColor 14%, transparent);
-	}
-	.tick:hover .ring :global(svg) {
-		opacity: 0.8;
-	}
-	.tick[aria-checked='true'] .ring {
-		border-color: var(--done);
-		background: var(--done);
-		color: var(--surface);
-	}
-	.tick[aria-checked='true'] .ring :global(svg) {
-		opacity: 1;
 	}
 	.main {
 		grid-area: main;
@@ -609,15 +534,14 @@
 	/* Room for org's own line: category, when, the heading, its tags at the right. */
 	@container (min-width: 46rem) {
 		.item {
-			grid-template-columns: 2.4rem 5.5rem 11.5rem minmax(0, 1fr) fit-content(14rem) auto;
+			grid-template-columns: 5.5rem 11.5rem minmax(0, 1fr) fit-content(14rem) auto;
 			grid-template-areas:
-				'tick category when main tags end'
-				'. . . habit habit habit';
+				'category when main tags end'
+				'. . habit habit habit';
 			align-items: baseline;
 			gap: 0 0.5rem;
 			padding: 0.45rem 0;
 		}
-		.tick,
 		.end {
 			align-self: start;
 		}
@@ -649,7 +573,7 @@
 		/* The hours in the same column as the times. */
 		.grid-line,
 		.now-line {
-			padding-left: 8.9rem;
+			padding-left: 6rem;
 		}
 	}
 	@container (max-width: 45.99rem) {
