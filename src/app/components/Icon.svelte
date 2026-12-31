@@ -23,6 +23,8 @@
 		chevronLeft: '<path d="m15 6-6 6 6 6"/>',
 		chevronDown: '<path d="m6 9 6 6 6-6"/>',
 		chevronUp: '<path d="m6 15 6-6 6 6"/>',
+		moveUp: '<path d="M12 20V5M6 11l6-6 6 6"/>',
+		moveDown: '<path d="M12 4v15M6 13l6 6 6-6"/>',
 		menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
 		close: '<path d="M6 6l12 12M18 6 6 18"/>',
 		plus: '<path d="M12 5v14M5 12h14"/>',

@@ -73,6 +73,13 @@
 		if (source && headline) folds.cycle(ctx.path, source, startOf(headline));
 	}
 	let editing = $state(false);
+	// It moved here with its tray open.
+	$effect(() => {
+		const at = app.trayAt;
+		if (!ctx.interactive || at?.path !== ctx.path || at.pos !== offset) return;
+		editing = true;
+		app.trayAt = null;
+	});
 
 	const offset = $derived(headline ? startOf(headline) : 0);
 	const dates = $derived({
@@ -152,6 +159,7 @@
 				<TodoChip
 					keyword={h.todoKeyword}
 					config={keywords}
+					at={{ path: ctx.path, pos: startOf(h) }}
 					onchange={ctx.interactive ? (next) => app.setTodo(ctx.path, startOf(h), next) : undefined}
 				/>
 			{/if}

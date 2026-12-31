@@ -47,7 +47,8 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   or join into paragraphs if you prefer.
 - **Tasks the org way:** clock in and out with a running-clock bar and a
   clock report, refile and archive subtrees (to `%s_archive`, with org's
-  archive properties), habits with their consistency graph (tap it for the
+  archive properties), move headings and list items past one another
+  (<kbd>Alt ↑/↓</kbd> in the editor) and sort them, habits with their consistency graph (tap it for the
   streak, completion rate and a 4-week view, and to mark today done), and a
   time grid on today's agenda.
 - **Unlinked references:** notes that mention a note's title or aliases

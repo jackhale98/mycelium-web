@@ -23,6 +23,8 @@
 		| 'checkbox'
 		| 'indent'
 		| 'outdent'
+		| 'up'
+		| 'down'
 		| 'link'
 		| 'table'
 		| 'image'
@@ -123,6 +125,8 @@
 			{ action: 'number', label: 'Numbered list', icon: 'listOrdered' },
 			{ action: 'outdent', label: 'Outdent or promote', icon: 'outdent' },
 			{ action: 'indent', label: 'Indent or demote', icon: 'indent' },
+			{ action: 'up', label: 'Move up', icon: 'moveUp' },
+			{ action: 'down', label: 'Move down', icon: 'moveDown' },
 		],
 		[
 			{ action: 'bold', label: 'Bold', text: 'B', cls: 'b' },

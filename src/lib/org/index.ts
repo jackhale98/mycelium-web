@@ -32,6 +32,7 @@ export * from './note-edit';
 export * from './appointments';
 export * from './statistics';
 export * from './refile';
+export * from './move';
 export * from './transclude';
 export * from './quick-add';
 export * from './sessions';

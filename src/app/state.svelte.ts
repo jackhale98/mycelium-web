@@ -26,6 +26,10 @@ import {
 	parseTimestampInput,
 	addSession,
 	deleteSubtree,
+	moveSubtree,
+	sortSubtrees,
+	type Moved,
+	type SortKey,
 	durationToMinutes,
 	durationUnits,
 	effortValue,
@@ -112,6 +116,7 @@ import { keepLength } from './keep-length';
 import { fromMinutes } from './planner';
 import { demoDay, demoSources } from './demo';
 import { saveDrafts } from './drafts';
+import { folds } from './folds.svelte';
 import { forgetNoted, notedEdits, putBack, Unsaved } from './unsaved';
 import { href } from './router.svelte';
 import { TabLink, type TabMessage } from './tabs';
@@ -163,7 +168,18 @@ function readSwipeTray(): SwipeChoice[] {
 	);
 	return picks.length === 2 ? picks : [...DEFAULT_SWIPE_TRAY];
 }
-type UndoIcon = 'clock' | 'check' | 'calendar' | 'undo' | 'trash' | 'link' | 'flag' | 'alert';
+type UndoIcon =
+	| 'clock'
+	| 'check'
+	| 'calendar'
+	| 'undo'
+	| 'trash'
+	| 'link'
+	| 'flag'
+	| 'alert'
+	| 'list'
+	| 'moveUp'
+	| 'moveDown';
 
 /** Something in the inbox: a top-level heading not yet done, with a little of its text. */
 export interface InboxItem extends HeadlineEntry {
@@ -444,6 +460,8 @@ class AppState {
 	takingOver = $state(false);
 	/** Where the editor should put the cursor when it next opens (a heading's offset). */
 	editAt = $state<number | null>(null);
+	/** A heading that moved with its tray open: the tray opens again where it is now. */
+	trayAt = $state<{ path: string; pos: number } | null>(null);
 	/** The heading open in the heading sheet, if any; `notes`: with the cursor in its notes. */
 	headingSheet = $state<{ path: string; pos: number; notes?: boolean } | null>(null);
 	/** The habit details sheet (its graph, streak and rate), for the heading at `pos`. */
@@ -2051,6 +2069,57 @@ class AppState {
 			() => this.setPriority(path, offset, priority),
 			'flag',
 		);
+	}
+
+	/** Write text whose headings have changed places; what follows their places follows them. */
+	#rearrange(path: string, moved: Moved | null, text: string, message: string, icon: UndoIcon) {
+		const before = this.vault.file(path)?.source;
+		if (!moved || before === undefined) return false;
+		this.#undoable(path, text, () => this.#edit(path, () => moved.changes, message), icon);
+		if (this.vault.file(path)?.source === before) return false;
+		folds.move(path, moved.at);
+		const sheet = this.headingSheet;
+		if (sheet?.path === path) this.headingSheet = { path, pos: moved.at(sheet.pos) };
+		return true;
+	}
+
+	/**
+	 * Move a heading past the one before or after it, with everything under it
+	 * (org-move-subtree-up/down), undoable for a few seconds. Where it is now,
+	 * or `null` if it hasn't moved.
+	 */
+	moveHeading(path: string, offset: number, by: 1 | -1): number | null {
+		// Notes being typed belong to the heading at its old place.
+		saveDrafts();
+		const file = this.vault.file(path);
+		if (!file) return null;
+		const title = this.#headingTitle(path, offset);
+		const moved = moveSubtree(file.source, offset, by, file.index.keywords);
+		const way = by === 1 ? 'down' : 'up';
+		return this.#rearrange(
+			path,
+			moved,
+			`Moved ${way}: ${title}`,
+			`Move ${title} ${way}`,
+			by === 1 ? 'moveDown' : 'moveUp',
+		)
+			? moved!.at(offset)
+			: null;
+	}
+
+	/** Sort the headings under one (`null`: the file's top ones), as org-sort does. */
+	sortHeadings(path: string, parent: number | null, key: SortKey, reverse = false): boolean {
+		saveDrafts();
+		const file = this.vault.file(path);
+		if (!file) return false;
+		const { date, time } = localNow();
+		const moved = sortSubtrees(file.source, parent, key, {
+			reverse,
+			config: file.index.keywords,
+			now: `${date}T${time}`,
+		});
+		const what = parent === null ? this.#title(path) : this.#headingTitle(path, parent);
+		return this.#rearrange(path, moved, `Sorted: ${what}`, `Sort ${what}`, 'list');
 	}
 
 	/** Delete a heading and everything under it, undoable for a few seconds. */

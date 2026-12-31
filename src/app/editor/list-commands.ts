@@ -1,8 +1,9 @@
 /// Org list and outline editing in the source editor: Enter continues a
 /// list or checklist, Tab / Shift-Tab (and org's M-right / M-left) indent and
-/// outdent items or demote and promote headings, and C-c C-c toggles a
-/// checkbox. Written as state commands so they're testable without a DOM.
+/// outdent items or demote and promote headings, M-up and M-down move them
+/// past their neighbours, and C-c C-c toggles a checkbox. Written as state commands so they're testable without a DOM.
 
+import { foldEffect, foldedRanges } from '@codemirror/language';
 import type {
 	ChangeSpec,
 	EditorState,
@@ -10,7 +11,7 @@ import type {
 	Transaction,
 	TransactionSpec,
 } from '@codemirror/state';
-import { toggleCheckbox } from '$lib/org';
+import { moveListItem, moveSubtree, toggleCheckbox } from '$lib/org';
 
 const ITEM_RE = /^([ \t]*)([-+]|[ \t]\*|\d+[.)]|[A-Za-z][.)])([ \t]+)(\[[ Xx-]\][ \t]+)?/;
 const HEADLINE_RE = /^(\*+)([ \t]|$)/;
@@ -173,3 +174,37 @@ export const toggleItemCheckbox: StateCommand = ({ state, dispatch }) => {
 	const changes = checkboxToggle(state, state.selection.main.head);
 	return changes ? run(state, dispatch, { changes }) : false;
 };
+
+/**
+ * M-up / M-down: move the heading or list item on the cursor's line past the
+ * one before or after it, with everything under it. At the end of its row it
+ * stays: moving the line alone would leave its text behind.
+ */
+const moveHere =
+	(by: 1 | -1): StateCommand =>
+	({ state, dispatch }) => {
+		const { anchor, head, from, to } = state.selection.main;
+		const line = state.doc.lineAt(from);
+		if (to > line.to) return false;
+		const heading = HEADLINE_RE.test(line.text);
+		if (!heading && !ITEM_RE.test(line.text)) return false;
+		const source = state.doc.toString();
+		const moved = (heading ? moveSubtree : moveListItem)(source, from, by);
+		if (!moved?.changes.length) return true;
+		// What was folded in them still is.
+		const effects: ReturnType<typeof foldEffect.of>[] = [];
+		const [change] = moved.changes;
+		foldedRanges(state).between(change!.from, change!.to, (a, b) => {
+			if (a < change!.from || b > change!.to) return;
+			const at = moved.at(a);
+			effects.push(foldEffect.of({ from: at, to: at + b - a }));
+		});
+		return run(state, dispatch, {
+			changes: moved.changes,
+			selection: { anchor: moved.at(anchor), head: moved.at(head) },
+			effects,
+			userEvent: 'move.line',
+		});
+	};
+export const moveUp = moveHere(-1);
+export const moveDown = moveHere(1);

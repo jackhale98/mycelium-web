@@ -6,6 +6,8 @@
 	import { sheetGestures } from '../actions/sheet-gestures';
 	import { fitKeyboard } from '../actions/fit-keyboard';
 	import { href, router } from '../router.svelte';
+	import { canSort } from '$lib/org';
+	import SortHeadings from '../org/SortHeadings.svelte';
 	import { app } from '../state.svelte';
 	import Icon from './Icon.svelte';
 	import PropertiesEditor from './PropertiesEditor.svelte';
@@ -35,6 +37,11 @@
 	const named = $derived.by(() => {
 		void app.rev;
 		return node ? app.linksNamed(node.id, node.title) : [];
+	});
+	const sortable = $derived.by(() => {
+		void app.rev;
+		const file = node && app.vault.file(node.file);
+		return !!file && canSort(file.source, node.level === 0 ? null : node.pos, file.index.keywords);
 	});
 	const linkCount = $derived(named.reduce((n, f) => n + f.count, 0));
 
@@ -198,6 +205,21 @@
 				<h3 class="label" id="ns-props">Properties</h3>
 				<PropertiesEditor path={node.file} owner={node.level === 0 ? null : node.pos} />
 			</section>
+
+			{#if sortable}
+				<section class="group" aria-labelledby="ns-sort">
+					<h3 class="label" id="ns-sort">Order</h3>
+					<p class="hint">Sort its headings, each with everything under it.</p>
+					<div class="row">
+						<SortHeadings
+							path={node.file}
+							parent={node.level === 0 ? null : node.pos}
+							label="Sort headings"
+							onsorted={() => (notice = 'Sorted.')}
+						/>
+					</div>
+				</section>
+			{/if}
 
 			{#if node.level > 0}
 				<section class="group" aria-labelledby="ns-extract">

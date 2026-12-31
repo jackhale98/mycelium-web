@@ -2,7 +2,9 @@
 	import {
 		archiveLocation,
 		formatDuration,
+		canSort,
 		normaliseTag,
+		placeOf,
 		readRepeater,
 		writeRepeater,
 		type KeywordConfig,
@@ -14,6 +16,8 @@
 	import Icon from '../components/Icon.svelte';
 	import { href, router } from '../router.svelte';
 	import { app } from '../state.svelte';
+	import { tick } from 'svelte';
+	import SortHeadings from './SortHeadings.svelte';
 	import { todayDate } from '../today.svelte';
 
 	let {
@@ -75,6 +79,32 @@
 		return app.isHabitAt(path, offset);
 	});
 	const today = $derived(todayDate());
+
+	/** Its place among the headings beside it. */
+	const place = $derived.by(() => {
+		void app.rev;
+		const file = app.vault.file(path);
+		return file ? placeOf(file.source, offset) : null;
+	});
+	const sortable = $derived.by(() => {
+		void app.rev;
+		const file = app.vault.file(path);
+		return !!file && canSort(file.source, offset, file.index.keywords);
+	});
+
+	async function move(by: 1 | -1) {
+		const pos = app.moveHeading(path, offset, by);
+		if (pos === null || variant === 'sheet') return;
+		// The tray goes with it, ready to move it again.
+		onclose();
+		app.trayAt = { path, pos };
+		await tick();
+		await tick();
+		const row = document.querySelector(`[data-pos="${pos}"]`);
+		row?.scrollIntoView({ block: 'nearest' });
+		const buttons = row?.querySelectorAll<HTMLButtonElement>('.place button:not(:disabled)');
+		buttons?.[by === 1 ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
+	}
 
 	/** Where Archive sends the tree (org-archive-location). */
 	const archiveTo = $derived.by(() => {
@@ -429,6 +459,34 @@
 		</div>
 	</div>
 
+	{#if (place && place.of > 1) || sortable}
+		<div class="row">
+			<span class="label" id={`${uid}-place`}>Position</span>
+			<div class="when place" role="group" aria-labelledby={`${uid}-place`}>
+				{#if place && place.of > 1}
+					<button
+						type="button"
+						class="btn small"
+						aria-label="Move up"
+						title="Move it, and everything under it, above the one before (Alt-↑ in the editor)"
+						disabled={place.place === 1}
+						onclick={() => move(-1)}><Icon name="moveUp" size={14} />Up</button
+					>
+					<button
+						type="button"
+						class="btn small"
+						aria-label="Move down"
+						title="Move it, and everything under it, below the next one (Alt-↓ in the editor)"
+						disabled={place.place === place.of}
+						onclick={() => move(1)}><Icon name="moveDown" size={14} />Down</button
+					>
+					<span class="of" role="status">{place.place} of {place.of}</span>
+				{/if}
+				<SortHeadings {path} parent={offset} label="Sort what’s under it" />
+			</div>
+		</div>
+	{/if}
+
 	<div class="row move">
 		{#if todo}
 			<button
@@ -660,6 +718,11 @@
 		font-family: var(--font-mono);
 		font-size: 0.74rem;
 	}
+	.of {
+		color: var(--text-muted);
+		font-size: 0.8rem;
+		font-variant-numeric: tabular-nums;
+	}
 	.x {
 		display: grid;
 		place-items: center;
@@ -713,6 +776,7 @@
 			height: 2.2rem;
 		}
 		.move .btn,
+		.place .btn,
 		.clock .btn {
 			height: 2.4rem;
 		}

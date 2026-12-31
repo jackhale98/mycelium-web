@@ -465,6 +465,13 @@
 			case 'outdent':
 				run(lists.outdentItem);
 				break;
+			// A table's row, a list item or a heading with what's under it, or the line.
+			case 'up':
+				if (!tables?.moveRowUp(v) && !lists.moveUp(v)) history.moveLineUp(v);
+				break;
+			case 'down':
+				if (!tables?.moveRowDown(v) && !lists.moveDown(v)) history.moveLineDown(v);
+				break;
 			case 'link':
 				// A suggestion under the cursor, or Link to… (keeping selected words).
 				if (linkHere?.(v)) return;

@@ -32,6 +32,15 @@ class Folds {
 		return this.#files.get(path)?.get(pos) ?? 'all';
 	}
 
+	/** Headings have changed places: what's folded goes with them. */
+	move(path: string, at: (pos: number) => number) {
+		const m = this.#files.get(path);
+		if (!m) return;
+		const moved = [...m].map(([pos, v]) => [at(pos), v] as const);
+		m.clear();
+		for (const [pos, v] of moved) m.set(pos, v);
+	}
+
 	/** The whole file's state (S-TAB), as last set. */
 	global(path: string): Global {
 		return this.#global.get(path) ?? 'all';
