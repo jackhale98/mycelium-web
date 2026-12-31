@@ -128,6 +128,11 @@
 			const dy = t.clientY - start.y;
 			if (!axis) {
 				if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+				// Its heading is being moved (by the grip, up or down).
+				if (el.closest('.arranging')) {
+					start = null;
+					return;
+				}
 				axis = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
 				if (axis === 'y') {
 					start = null;

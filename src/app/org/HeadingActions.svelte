@@ -1,10 +1,9 @@
 <script lang="ts">
+	import { untrack, type Snippet } from 'svelte';
 	import {
 		archiveLocation,
 		formatDuration,
 		canSort,
-		normaliseTag,
-		placeOf,
 		readRepeater,
 		writeRepeater,
 		type KeywordConfig,
@@ -14,9 +13,10 @@
 	} from '$lib/org';
 	import { dateField } from '../actions/date-field';
 	import Icon from '../components/Icon.svelte';
+	import More from '../components/More.svelte';
+	import TagField from '../components/TagField.svelte';
 	import { href, router } from '../router.svelte';
 	import { app } from '../state.svelte';
-	import { tick } from 'svelte';
 	import SortHeadings from './SortHeadings.svelte';
 	import { todayDate } from '../today.svelte';
 
@@ -32,6 +32,7 @@
 		keywords,
 		nodeAction = true,
 		variant = 'inline',
+		extra,
 		onclose,
 	}: {
 		path: string;
@@ -48,17 +49,14 @@
 		nodeAction?: boolean;
 		/** `inline`: a card under the heading; `sheet`: bare, inside the heading sheet. */
 		variant?: 'inline' | 'sheet';
+		/** What else goes with the less used options. */
+		extra?: Snippet;
 		onclose: () => void;
 	} = $props();
 
 	const PRIORITIES = ['A', 'B', 'C'];
 	const uid = $props.id();
-	let tagInput = $state('');
 
-	const allTags = $derived.by(() => {
-		void app.rev;
-		return [...app.vault.tags.keys()].filter((t) => !tags.includes(t)).sort();
-	});
 	const states = $derived([...keywords.todoKeywords, ...keywords.doneKeywords]);
 	const running = $derived(
 		app.runningClocks.find((c) => c.path === path && c.heading === offset) ?? null,
@@ -80,31 +78,34 @@
 	});
 	const today = $derived(todayDate());
 
-	/** Its place among the headings beside it. */
-	const place = $derived.by(() => {
-		void app.rev;
-		const file = app.vault.file(path);
-		return file ? placeOf(file.source, offset) : null;
-	});
 	const sortable = $derived.by(() => {
 		void app.rev;
 		const file = app.vault.file(path);
 		return !!file && canSort(file.source, offset, file.index.keywords);
 	});
 
-	async function move(by: 1 | -1) {
-		const pos = app.moveHeading(path, offset, by);
-		if (pos === null || variant === 'sheet') return;
-		// The tray goes with it, ready to move it again.
-		onclose();
-		app.trayAt = { path, pos };
-		await tick();
-		await tick();
-		const row = document.querySelector(`[data-pos="${pos}"]`);
-		row?.scrollIntoView({ block: 'nearest' });
-		const buttons = row?.querySelectorAll<HTMLButtonElement>('.place button:not(:disabled)');
-		buttons?.[by === 1 ? buttons.length - 1 : 0]?.focus({ preventScroll: true });
-	}
+	/**
+	 * What's already set shows with the main things, the rest under More. As it
+	 * was when this opened: a row doesn't move as it's filled in.
+	 */
+	const shown = untrack(() => ({
+		repeat: !!(scheduled ?? deadline)?.repeater,
+		effort: !!app.effortText(path, offset),
+		clock: app.runningClocks.some((c) => c.path === path && c.heading === offset),
+	}));
+	const hint = $derived(
+		[
+			!shown.repeat && 'repeat',
+			!shown.effort && 'effort',
+			!shown.clock && 'clock',
+			sortable && 'sort',
+			'archive',
+			extra && 'properties',
+		]
+			.filter((x) => !!x)
+			.join(', ')
+			.replace(/^./, (c) => c.toUpperCase()),
+	);
 
 	/** Where Archive sends the tree (org-archive-location). */
 	const archiveTo = $derived.by(() => {
@@ -124,15 +125,6 @@
 			onclose();
 			app.headingSheet = null;
 		}
-	}
-
-	function addTags(e?: Event) {
-		e?.preventDefault();
-		const added = tagInput
-			.split(/[\s,:]+/)
-			.map((t) => normaliseTag(t))
-			.filter((t): t is string => !!t && !tags.includes(t));
-		if (!added.length || app.setTags(path, offset, [...tags, ...added])) tagInput = '';
 	}
 
 	/** A new date keeps the time there was. */
@@ -179,156 +171,7 @@
 	}
 </script>
 
-<div
-	class="actions"
-	class:sheet={variant === 'sheet'}
-	role="group"
-	aria-label="Heading properties"
-	tabindex="-1"
-	{onkeydown}
->
-	<div class="row">
-		<span class="label" id={`${uid}-state`}>State</span>
-		<div class="seg" role="radiogroup" aria-labelledby={`${uid}-state`}>
-			<button
-				type="button"
-				role="radio"
-				aria-checked={!todo}
-				onclick={() => app.setTodo(path, offset, null)}>None</button
-			>
-			{#each states as kw (kw)}
-				<button
-					type="button"
-					role="radio"
-					class:done={keywords.doneKeywords.includes(kw)}
-					aria-checked={todo === kw}
-					onclick={() => app.setTodo(path, offset, kw)}>{kw}</button
-				>
-			{/each}
-		</div>
-	</div>
-
-	<div class="row">
-		<span class="label" id={`${uid}-prio`}>Priority</span>
-		<div class="seg" role="radiogroup" aria-labelledby={`${uid}-prio`}>
-			<button
-				type="button"
-				role="radio"
-				aria-checked={!priority}
-				onclick={() => app.setPriority(path, offset, null)}>None</button
-			>
-			{#each PRIORITIES as p (p)}
-				<button
-					type="button"
-					role="radio"
-					aria-checked={priority === p}
-					onclick={() => app.setPriority(path, offset, p)}>{p}</button
-				>
-			{/each}
-		</div>
-	</div>
-
-	<div class="row">
-		<label class="label" for={`${uid}-tag`}>Tags</label>
-		<div class="tags">
-			{#each tags as tag (tag)}
-				<span class="tag"
-					>#{tag}<button
-						type="button"
-						aria-label={`Remove tag ${tag}`}
-						onclick={() =>
-							app.setTags(
-								path,
-								offset,
-								tags.filter((t) => t !== tag),
-							)}><Icon name="close" size={11} /></button
-					></span
-				>
-			{/each}
-			<form onsubmit={addTags}>
-				<input
-					id={`${uid}-tag`}
-					class="tag-input"
-					placeholder="add tag"
-					list={`${uid}-tags`}
-					autocomplete="off"
-					bind:value={tagInput}
-					onchange={(e) => {
-						// Picking from the suggestion list adds the tag at once.
-						if (allTags.includes(e.currentTarget.value)) addTags();
-					}}
-				/>
-				<datalist id={`${uid}-tags`}>
-					{#each allTags as t (t)}<option value={t}></option>{/each}
-				</datalist>
-			</form>
-		</div>
-	</div>
-
-	<div class="row">
-		<label class="label" for={`${uid}-sched`}>Scheduled</label>
-		<div class="when">
-			<input
-				id={`${uid}-sched`}
-				class="input date"
-				type="date"
-				value={scheduled?.date ?? ''}
-				use:dateField={{
-					value: scheduled?.date ?? '',
-					commit: (value) => setDate('SCHEDULED', withTime(value, scheduled)),
-				}}
-			/>
-			{#if scheduled}
-				<input
-					class="input time"
-					type="time"
-					aria-label="Scheduled time"
-					value={scheduled.time ?? ''}
-					onchange={(e) => setTime('SCHEDULED', scheduled, e.currentTarget.value)}
-				/>
-				<span class="raw">{scheduled.raw}</span>
-				<button
-					type="button"
-					class="x"
-					aria-label="Remove scheduled date"
-					onclick={() => setDate('SCHEDULED', null)}><Icon name="close" size={12} /></button
-				>
-			{/if}
-		</div>
-	</div>
-
-	<div class="row">
-		<label class="label" for={`${uid}-dead`}>Deadline</label>
-		<div class="when">
-			<input
-				id={`${uid}-dead`}
-				class="input date"
-				type="date"
-				value={deadline?.date ?? ''}
-				use:dateField={{
-					value: deadline?.date ?? '',
-					commit: (value) => setDate('DEADLINE', withTime(value, deadline)),
-				}}
-			/>
-			{#if deadline}
-				<input
-					class="input time"
-					type="time"
-					aria-label="Deadline time"
-					value={deadline.time ?? ''}
-					onchange={(e) => setTime('DEADLINE', deadline, e.currentTarget.value)}
-				/>
-				<span class="raw">{deadline.raw}</span>
-				<button
-					type="button"
-					class="x"
-					aria-label="Remove deadline"
-					onclick={() => setDate('DEADLINE', null)}><Icon name="close" size={12} /></button
-				>
-			{/if}
-		</div>
-	</div>
-
+{#snippet repeats()}
 	<div class="row">
 		<label class="label" for={repeat ? `${uid}-every` : `${uid}-repeat`}>Repeat</label>
 		<div class="when">
@@ -393,7 +236,9 @@
 			{/if}
 		</div>
 	</div>
+{/snippet}
 
+{#snippet estimate()}
 	<div class="row">
 		<label class="label" for={`${uid}-effort`}>Effort</label>
 		<div class="when">
@@ -426,7 +271,9 @@
 			{/if}
 		</div>
 	</div>
+{/snippet}
 
+{#snippet clock()}
 	<div class="row">
 		<span class="label">Clock</span>
 		<div class="when clock">
@@ -458,75 +305,183 @@
 			{/if}
 		</div>
 	</div>
+{/snippet}
 
-	{#if (place && place.of > 1) || sortable}
-		<div class="row">
-			<span class="label" id={`${uid}-place`}>Position</span>
-			<div class="when place" role="group" aria-labelledby={`${uid}-place`}>
-				{#if place && place.of > 1}
-					<button
-						type="button"
-						class="btn small"
-						aria-label="Move up"
-						title="Move it, and everything under it, above the one before (Alt-↑ in the editor)"
-						disabled={place.place === 1}
-						onclick={() => move(-1)}><Icon name="moveUp" size={14} />Up</button
-					>
-					<button
-						type="button"
-						class="btn small"
-						aria-label="Move down"
-						title="Move it, and everything under it, below the next one (Alt-↓ in the editor)"
-						disabled={place.place === place.of}
-						onclick={() => move(1)}><Icon name="moveDown" size={14} />Down</button
-					>
-					<span class="of" role="status">{place.place} of {place.of}</span>
-				{/if}
-				<SortHeadings {path} parent={offset} label="Sort what’s under it" />
-			</div>
+<div
+	class="actions"
+	class:sheet={variant === 'sheet'}
+	role="group"
+	aria-label="Heading properties"
+	tabindex="-1"
+	{onkeydown}
+>
+	<div class="row">
+		<span class="label" id={`${uid}-state`}>State</span>
+		<div class="seg" role="radiogroup" aria-labelledby={`${uid}-state`}>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={!todo}
+				onclick={() => app.setTodo(path, offset, null)}>None</button
+			>
+			{#each states as kw (kw)}
+				<button
+					type="button"
+					role="radio"
+					class:done={keywords.doneKeywords.includes(kw)}
+					aria-checked={todo === kw}
+					onclick={() => app.setTodo(path, offset, kw)}>{kw}</button
+				>
+			{/each}
 		</div>
-	{/if}
-
-	<div class="row move">
-		{#if todo}
-			<button
-				type="button"
-				class="btn small"
-				aria-pressed={habit}
-				title={habit
-					? 'Stop tracking it as a habit (the schedule stays)'
-					: 'Track it as a habit: a repeating schedule and a consistency graph'}
-				onclick={() => app.setHabit(path, offset, !habit)}
-				><Icon name="check" size={14} />{habit ? 'Not a habit' : 'Turn into habit'}</button
-			>
-		{/if}
-		<button
-			type="button"
-			class="btn small"
-			onclick={() => {
-				app.refileSheet = { path, pos: offset };
-				if (variant === 'inline') onclose();
-			}}><Icon name="arrowRight" size={14} />Refile…</button
-		>
-		<button type="button" class="btn small" onclick={archive} title={`Move to ${archiveTo}`}
-			><Icon name="inbox" size={14} />Archive</button
-		>
-		<button
-			type="button"
-			class="btn small"
-			title="Move it and everything under it into a note of its own, linked from here"
-			onclick={extract}><Icon name="file" size={14} />Extract to note</button
-		>
-		{#if !id}
-			<button
-				type="button"
-				class="btn small"
-				title="Give it an ID, so org-roam treats it as a note of its own"
-				onclick={makeNode}><Icon name="plus" size={14} />Make it a node</button
-			>
-		{/if}
-		{#if archiveNote}<span class="raw" role="status">{archiveNote}</span>{/if}
 	</div>
+
+	<div class="row">
+		<span class="label" id={`${uid}-prio`}>Priority</span>
+		<div class="seg" role="radiogroup" aria-labelledby={`${uid}-prio`}>
+			<button
+				type="button"
+				role="radio"
+				aria-checked={!priority}
+				onclick={() => app.setPriority(path, offset, null)}>None</button
+			>
+			{#each PRIORITIES as p (p)}
+				<button
+					type="button"
+					role="radio"
+					aria-checked={priority === p}
+					onclick={() => app.setPriority(path, offset, p)}>{p}</button
+				>
+			{/each}
+		</div>
+	</div>
+
+	<div class="row">
+		<label class="label" for={`${uid}-tag`}>Tags</label>
+		<TagField id={`${uid}-tag`} {tags} onchange={(next) => app.setTags(path, offset, next)} />
+	</div>
+
+	<div class="row">
+		<label class="label" for={`${uid}-sched`}>Scheduled</label>
+		<div class="when">
+			<input
+				id={`${uid}-sched`}
+				class="input date"
+				type="date"
+				value={scheduled?.date ?? ''}
+				use:dateField={{
+					value: scheduled?.date ?? '',
+					commit: (value) => setDate('SCHEDULED', withTime(value, scheduled)),
+				}}
+			/>
+			{#if scheduled}
+				<input
+					class="input time"
+					type="time"
+					aria-label="Scheduled time"
+					value={scheduled.time ?? ''}
+					onchange={(e) => setTime('SCHEDULED', scheduled, e.currentTarget.value)}
+				/>
+				<button
+					type="button"
+					class="x"
+					aria-label="Remove scheduled date"
+					onclick={() => setDate('SCHEDULED', null)}><Icon name="close" size={12} /></button
+				>
+				<span class="raw">{scheduled.raw}</span>
+			{/if}
+		</div>
+	</div>
+
+	<div class="row">
+		<label class="label" for={`${uid}-dead`}>Deadline</label>
+		<div class="when">
+			<input
+				id={`${uid}-dead`}
+				class="input date"
+				type="date"
+				value={deadline?.date ?? ''}
+				use:dateField={{
+					value: deadline?.date ?? '',
+					commit: (value) => setDate('DEADLINE', withTime(value, deadline)),
+				}}
+			/>
+			{#if deadline}
+				<input
+					class="input time"
+					type="time"
+					aria-label="Deadline time"
+					value={deadline.time ?? ''}
+					onchange={(e) => setTime('DEADLINE', deadline, e.currentTarget.value)}
+				/>
+				<button
+					type="button"
+					class="x"
+					aria-label="Remove deadline"
+					onclick={() => setDate('DEADLINE', null)}><Icon name="close" size={12} /></button
+				>
+				<span class="raw">{deadline.raw}</span>
+			{/if}
+		</div>
+	</div>
+
+	{#if shown.repeat}{@render repeats()}{/if}
+	{#if shown.effort}{@render estimate()}{/if}
+	{#if shown.clock}{@render clock()}{/if}
+
+	<More {hint}>
+		{#if !shown.repeat}{@render repeats()}{/if}
+		{#if !shown.effort}{@render estimate()}{/if}
+		{#if !shown.clock}{@render clock()}{/if}
+		{#if sortable}
+			<div class="row">
+				<span class="label">Under it</span>
+				<div class="when"><SortHeadings {path} parent={offset} label="Sort headings" /></div>
+			</div>
+		{/if}
+
+		<div class="row move">
+			{#if todo}
+				<button
+					type="button"
+					class="btn small"
+					aria-pressed={habit}
+					title={habit
+						? 'Stop tracking it as a habit (the schedule stays)'
+						: 'Track it as a habit: a repeating schedule and a consistency graph'}
+					onclick={() => app.setHabit(path, offset, !habit)}
+					><Icon name="check" size={14} />{habit ? 'Not a habit' : 'Turn into habit'}</button
+				>
+			{/if}
+			<button
+				type="button"
+				class="btn small"
+				onclick={() => {
+					app.refileSheet = { path, pos: offset };
+					if (variant === 'inline') onclose();
+				}}><Icon name="arrowRight" size={14} />Refile…</button
+			>
+			<button type="button" class="btn small" onclick={archive} title={`Move to ${archiveTo}`}
+				><Icon name="inbox" size={14} />Archive</button
+			>
+			<button
+				type="button"
+				class="btn small"
+				title="Move it and everything under it into a note of its own, linked from here"
+				onclick={extract}><Icon name="file" size={14} />Extract to note</button
+			>
+			{#if !id}
+				<button
+					type="button"
+					class="btn small"
+					title="Give it an ID, so org-roam treats it as a note of its own"
+					onclick={makeNode}><Icon name="plus" size={14} />Make it a node</button
+				>
+			{/if}
+			{#if archiveNote}<span class="raw" role="status">{archiveNote}</span>{/if}
+		</div>
+		{@render extra?.()}
+	</More>
 
 	{#if variant === 'inline'}
 		<div class="row foot">
@@ -611,8 +566,10 @@
 		font-weight: 650;
 		letter-spacing: 0.03em;
 	}
-	.seg button:hover {
-		border-color: var(--accent);
+	@media (hover: hover) {
+		.seg button:hover {
+			border-color: var(--accent);
+		}
 	}
 	.seg button[aria-checked='true'] {
 		border-color: var(--accent);
@@ -622,51 +579,6 @@
 	.seg button.done[aria-checked='true'] {
 		border-color: var(--done);
 		background: var(--done);
-	}
-	.tags {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.3rem;
-	}
-	.tag {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.15rem;
-		height: 1.6rem;
-		padding: 0 0.2rem 0 0.55rem;
-		border-radius: 999px;
-		background: var(--accent-softer);
-		color: var(--accent-strong);
-		font-weight: 600;
-	}
-	.tag button {
-		display: grid;
-		place-items: center;
-		width: 1.2rem;
-		height: 1.2rem;
-		border: 0;
-		border-radius: 50%;
-		background: none;
-		color: inherit;
-	}
-	.tag button:hover {
-		background: color-mix(in oklab, currentColor 15%, transparent);
-	}
-	.tag-input {
-		width: 8rem;
-		height: 1.6rem;
-		padding: 0 0.55rem;
-		border: 1px dashed var(--border-strong);
-		border-radius: 999px;
-		background: none;
-		color: var(--text);
-		font: inherit;
-	}
-	.tag-input:focus {
-		border-style: solid;
-		border-color: var(--accent);
-		outline: none;
 	}
 	.when {
 		display: flex;
@@ -718,11 +630,6 @@
 		font-family: var(--font-mono);
 		font-size: 0.74rem;
 	}
-	.of {
-		color: var(--text-muted);
-		font-size: 0.8rem;
-		font-variant-numeric: tabular-nums;
-	}
 	.x {
 		display: grid;
 		place-items: center;
@@ -760,8 +667,6 @@
 			border-radius: 9px;
 			font-size: 0.78rem;
 		}
-		.tag,
-		.tag-input,
 		.date,
 		.time,
 		.num,
@@ -770,13 +675,11 @@
 		.effort {
 			height: 2.4rem;
 		}
-		.tag button,
 		.x {
 			width: 2.2rem;
 			height: 2.2rem;
 		}
 		.move .btn,
-		.place .btn,
 		.clock .btn {
 			height: 2.4rem;
 		}
@@ -789,9 +692,9 @@
 		.label {
 			font-size: 0.68rem;
 		}
-		/* The date, its time and × share one row, under their label: beside it
+		/* A date, its time and × share one row, under their label: beside it
 		   they'd be squeezed. */
-		.row:has(> .when > .date) {
+		.row:has(> .when > .time) {
 			grid-template-columns: minmax(0, 1fr);
 			gap: 0.3rem;
 		}

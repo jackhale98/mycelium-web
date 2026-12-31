@@ -26,7 +26,7 @@ import {
 	parseTimestampInput,
 	addSession,
 	deleteSubtree,
-	moveSubtree,
+	placeSubtree,
 	sortSubtrees,
 	type Moved,
 	type SortKey,
@@ -44,6 +44,7 @@ import {
 	type HeadlineEntry,
 	type QuickAdd,
 	roamFileName,
+	setFiletags,
 	setHeadlineTags,
 	setHeadlineTitle,
 	headlineAt,
@@ -460,8 +461,6 @@ class AppState {
 	takingOver = $state(false);
 	/** Where the editor should put the cursor when it next opens (a heading's offset). */
 	editAt = $state<number | null>(null);
-	/** A heading that moved with its tray open: the tray opens again where it is now. */
-	trayAt = $state<{ path: string; pos: number } | null>(null);
 	/** The heading open in the heading sheet, if any; `notes`: with the cursor in its notes. */
 	headingSheet = $state<{ path: string; pos: number; notes?: boolean } | null>(null);
 	/** The habit details sheet (its graph, streak and rate), for the heading at `pos`. */
@@ -2084,25 +2083,19 @@ class AppState {
 	}
 
 	/**
-	 * Move a heading past the one before or after it, with everything under it
-	 * (org-move-subtree-up/down), undoable for a few seconds. Where it is now,
-	 * or `null` if it hasn't moved.
+	 * Put a heading, with everything under it, where another starts (or one
+	 * ends) and at that level, undoable for a few seconds. Where it is now, or
+	 * `null` if it hasn't moved.
 	 */
-	moveHeading(path: string, offset: number, by: 1 | -1): number | null {
+	placeHeading(path: string, offset: number, at: number, level: number): number | null {
 		// Notes being typed belong to the heading at its old place.
 		saveDrafts();
 		const file = this.vault.file(path);
 		if (!file) return null;
 		const title = this.#headingTitle(path, offset);
-		const moved = moveSubtree(file.source, offset, by, file.index.keywords);
-		const way = by === 1 ? 'down' : 'up';
-		return this.#rearrange(
-			path,
-			moved,
-			`Moved ${way}: ${title}`,
-			`Move ${title} ${way}`,
-			by === 1 ? 'moveDown' : 'moveUp',
-		)
+		const moved = placeSubtree(file.source, offset, at, level, file.index.keywords);
+		const icon = at < offset ? 'moveUp' : at > offset ? 'moveDown' : 'list';
+		return this.#rearrange(path, moved, `Moved: ${title}`, `Move ${title}`, icon)
 			? moved!.at(offset)
 			: null;
 	}
@@ -2392,6 +2385,14 @@ class AppState {
 			(s) => setHeadlineTags(s, offset, tags, kw),
 			`Tag ${this.#title(path)}`,
 		);
+	}
+
+	/** Set a note's own tags: a heading's, or the file's `#+filetags:`. */
+	setNoteTags(id: string, tags: string[]): boolean {
+		const node = this.vault.node(id);
+		if (!node) return false;
+		if (node.level > 0) return this.setTags(node.file, node.pos, tags);
+		return this.#edit(node.file, (s) => setFiletags(s, tags), `Tag ${node.title}`);
 	}
 
 	/**

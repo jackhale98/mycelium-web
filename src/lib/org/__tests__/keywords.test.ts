@@ -6,6 +6,8 @@ import {
 	setFileKeyword,
 	setFiletags,
 } from '../keywords';
+import { indexFileTree } from '../roam';
+import { scanFile } from '../scan';
 import { apply } from './helpers';
 
 describe('file keywords', () => {
@@ -34,6 +36,19 @@ describe('file keywords', () => {
 		const src = '#+TITLE: T\n#+FILETAGS: :a:\n';
 		expect(apply(src, setFiletags(src, ['a', 'b']))).toBe('#+TITLE: T\n#+FILETAGS: :a:b:\n');
 		expect(apply(src, setFiletags(src, []))).toBe('#+TITLE: T\n');
+	});
+
+	it('adds up several filetags lines, and each keeps its own', () => {
+		const two = '#+filetags: :a:b:\n#+title: T\n#+FILETAGS: c d\n* H\n';
+		expect(getFiletags(two)).toEqual(['a', 'b', 'c', 'd']);
+		const set = (tags: string[]) => apply(two, setFiletags(two, tags));
+		expect(set(['a', 'b', 'c', 'd'])).toBe(two);
+		expect(set(['a', 'b', 'c', 'd', 'e'])).toBe(two.replace(':a:b:', ':a:b:e:'));
+		expect(set(['a', 'b', 'd'])).toBe(two.replace('c d', ':d:'));
+		expect(set(['a'])).toBe('#+filetags: :a:\n#+title: T\n* H\n');
+		expect(set([])).toBe('#+title: T\n* H\n');
+		for (const at of [scanFile('t.org', two), indexFileTree('t.org', two)])
+			expect(at.filetags).toEqual(['a', 'b', 'c', 'd']);
 	});
 
 	it('parses per-file TODO sequences', () => {

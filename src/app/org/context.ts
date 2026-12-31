@@ -5,6 +5,8 @@ export interface RenderContext {
 	levelOffset: number;
 	/** Checkboxes and TODO keywords can be changed. */
 	interactive: boolean;
+	/** The heading whose own page this is: its headings don't leave it. */
+	root?: number | undefined;
 	/** Links to this node id are emphasised (used in backlink snippets). */
 	highlight?: string | undefined;
 	/** Transclusions being shown around this one (to stop loops). */

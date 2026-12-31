@@ -2,6 +2,7 @@
 /// folder picker, as in folder.spec.ts) and does just what broke.
 
 import { expect, test, type Page } from '@playwright/test';
+import { more } from '../support/more';
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'File System Access is Chromium-only');
 
@@ -176,6 +177,7 @@ test('refiling from a heading’s sheet closes it', async ({ page, isMobile }) =
 		.first()
 		// (Swiping the row to More, on a touch screen.)
 		.dispatchEvent('click');
+	await more(page);
 	await page.getByRole('button', { name: 'Refile…' }).click();
 	await page.getByLabel('Find a heading or file').fill('other');
 	await page.getByRole('list', { name: 'Refile targets' }).getByRole('button').first().click();

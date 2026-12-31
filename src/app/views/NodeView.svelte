@@ -14,6 +14,7 @@
 	import { panes, usePane } from '../panes.svelte';
 	import { scrollToSearch } from '../org/scroll-to';
 	import { readingAnchor, restoreReading, type Anchor } from '../anchor';
+	import { arrange } from '../org/arrange.svelte';
 	import { folds, GLOBAL_LABEL, type Global } from '../folds.svelte';
 	import { preloadEditor } from '../editor/load';
 	import { tick } from 'svelte';
@@ -202,6 +203,8 @@
 	let header: HTMLElement | undefined = $state();
 	let floatWrap: HTMLElement | undefined = $state();
 	let floating = $state(false);
+	/** Not over the outline while a heading in it is being moved. */
+	const floats = $derived(floating && !arrange.held);
 	$effect(() => {
 		const head = header;
 		const wrap = floatWrap;
@@ -232,7 +235,7 @@
 					travel = dy < 0 ? Math.min(0, travel) + dy : 0;
 					down = dy > 0 ? down + dy : 0;
 					if (down > 16) floating = false;
-					else if (travel < -40) floating = true;
+					else if (travel < -40 && !arrange.held) floating = true;
 				}
 				last = y;
 			}
@@ -345,18 +348,13 @@
 	<div class="node-layout" class:with-panel={app.panelOpen}>
 		<article class="node" aria-labelledby="node-title" bind:this={article}>
 			<div class="float-wrap" bind:this={floatWrap}>
-				<div
-					class="toolbar floating"
-					class:shown={floating}
-					inert={!floating}
-					aria-hidden={!floating}
-				>
+				<div class="toolbar floating" class:shown={floats} inert={!floats} aria-hidden={!floats}>
 					{@render tools(node)}
 				</div>
 			</div>
 			<header class="node-header" bind:this={header}>
 				<!-- While its floating copy is showing, this one (off screen) steps out of the way. -->
-				<div class="toolbar" inert={floating} aria-hidden={floating}>{@render tools(node)}</div>
+				<div class="toolbar" inert={floats} aria-hidden={floats}>{@render tools(node)}</div>
 				<nav class="crumbs" aria-label="Location">
 					{#if eyebrow}
 						<span class="path">{eyebrow}</span>
@@ -454,6 +452,7 @@
 								path: node.file,
 								levelOffset: node.level,
 								interactive: true,
+								root: node.level > 0 ? node.pos : undefined,
 								mentions: range ? { range } : {},
 							}}
 						/>

@@ -105,14 +105,31 @@ export function parseTagList(value: string | null | undefined): string[] {
 	return (value ?? '').split(/[:\s]+/).filter((t) => t.length > 0);
 }
 
+/** The file's own tags: from every `#+filetags:` line, as org collects them. */
 export function getFiletags(source: string): string[] {
-	return parseTagList(getFileKeyword(source, 'FILETAGS'));
+	const lines = scanFileKeywords(source).filter((k) => k.key === 'FILETAGS');
+	return [...new Set(lines.flatMap((k) => parseTagList(k.value)))];
 }
 
-/** Write file tags in org's `:a:b:` form; an empty list removes the line. */
+/**
+ * Write file tags in org's `:a:b:` form; an empty list removes the line. Where
+ * there are several lines, each keeps its own, and new tags join the first.
+ */
 export function setFiletags(source: string, tags: readonly string[]): Change[] {
-	const unique = [...new Set(tags.filter((t) => /^[\p{L}\p{N}_@#%]+$/u.test(t)))];
-	return setFileKeyword(source, 'FILETAGS', unique.length > 0 ? `:${unique.join(':')}:` : null);
+	const next = [...new Set(tags.filter((t) => /^[\p{L}\p{N}_@#%]+$/u.test(t)))];
+	const write = (list: string[]) => (list.length > 0 ? `:${list.join(':')}:` : null);
+	const lines = scanFileKeywords(source).filter((k) => k.key === 'FILETAGS');
+	if (lines.length < 2) return setFileKeyword(source, 'FILETAGS', write(next));
+	const now = new Set(getFiletags(source));
+	const added = next.filter((t) => !now.has(t));
+	return lines.flatMap(({ value, valueSpan, line }, i): Change[] => {
+		const had = parseTagList(value);
+		const keep = [...had.filter((t) => next.includes(t)), ...(i === 0 ? added : [])];
+		if (keep.join() === had.join()) return [];
+		const text = write(keep);
+		if (text === null) return [{ from: line.from, to: line.end, insert: '' }];
+		return [{ ...valueSpan, insert: value ? text : ` ${text}` }];
+	});
 }
 
 // ---------------------------------------------------------------------------

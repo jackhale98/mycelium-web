@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { pickState } from '../support/task-state';
+import { more } from '../support/more';
 
 const MYCELIAL = '8f3a2c1e-6b4d-4e2a-9c7f-1a2b3c4d5e01';
 const PROJECT = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c12';
@@ -441,6 +442,7 @@ test('clocking in and out writes an org CLOCK line into the LOGBOOK', async ({ p
 	await open(page, `app#/node/${PROJECT}`);
 	const section = page.locator('.org-section', { hasText: 'Ship the design system' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await page.getByRole('button', { name: 'Clock in' }).click();
 	const bar = page.locator('.clockbar');
 	await expect(bar).toContainText('Ship the design system');
@@ -451,6 +453,7 @@ test('clocking in and out writes an org CLOCK line into the LOGBOOK', async ({ p
 	await page.keyboard.press('Escape');
 	const other = page.locator('.org-section', { hasText: 'Write the self-hosting guide' }).first();
 	await other.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await expect(page.getByText('Stops and records “Ship the design system”')).toBeVisible();
 	await page.getByRole('button', { name: 'Clock in' }).click();
 	await expect(bar).toContainText('Write the self-hosting guide');
@@ -479,6 +482,7 @@ test('archiving a heading moves it to the archive file', async ({ page }) => {
 	await open(page, `app#/node/${PROJECT}`);
 	const section = page.locator('.org-section', { hasText: 'Ship the design system' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await page.getByRole('button', { name: 'Archive', exact: true }).click();
 	await expect(page.locator('.org-section', { hasText: 'Ship the design system' })).toHaveCount(0);
 	await page.goto('app#/changes');
@@ -555,7 +559,7 @@ test('fields stay at 16px or more on touch screens (no zoom on focus)', async ({
 	const section = page.locator('.org-section', { hasText: 'Ship the design system' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
 	for (const field of [
-		page.getByRole('combobox', { name: 'Tags', exact: true }),
+		page.getByRole('textbox', { name: 'Tags', exact: true }),
 		page.locator('.actions input[type="date"]').first(),
 	]) {
 		const size = await field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
@@ -612,6 +616,7 @@ test('the edit sheet sets an effort, and goes to the task even in a file without
 		.getByRole('button', { name: /Edit “Email Sam about the reading group”/ })
 		.press('Enter');
 	const sheet = page.getByRole('dialog');
+	await more(page);
 	const effort = sheet.getByRole('textbox', { name: 'Effort' });
 	// Not a duration: said so, nothing written.
 	await effort.fill('soon');
@@ -689,6 +694,7 @@ test('the edit sheet turns a task into a habit, and back', async ({ page }) => {
 		.getByRole('button', { name: /Edit “Email Sam about the reading group”/ })
 		.press('Enter');
 	const sheet = page.getByRole('dialog');
+	await more(page);
 	await sheet.getByRole('button', { name: 'Turn into habit' }).click();
 	await expect(sheet.getByRole('button', { name: 'Not a habit' })).toHaveAttribute(
 		'aria-pressed',
@@ -708,6 +714,7 @@ test('the edit sheet sets and changes a repeat, as an org repeater', async ({ pa
 		.getByRole('button', { name: /Edit “Email Sam about the reading group”/ })
 		.press('Enter');
 	const sheet = page.getByRole('dialog');
+	await more(page);
 	await sheet.getByRole('combobox', { name: 'Repeat' }).selectOption('w');
 	const count = sheet.getByRole('spinbutton', { name: 'How many' });
 	await expect(count).toHaveValue('1');

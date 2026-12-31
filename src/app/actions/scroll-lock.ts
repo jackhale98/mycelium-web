@@ -7,6 +7,9 @@
 /// page's place is kept too: put back whenever it moves, and once more as the
 /// keyboard goes down after the sheet has closed. Not if the sheet led
 /// somewhere else: that page has a place of its own.
+///
+/// Its place is what's at the top of the screen, not a distance scrolled: an
+/// edit made in the sheet can add a line, or a bar, above it.
 
 let holders = 0;
 let release = () => {};
@@ -24,6 +27,26 @@ export function letPageMove() {
 	settled();
 }
 
+/**
+ * What's at the top of the screen, and where: the first thing in the page
+ * that starts there, then what holds it (one of them outlives an edit).
+ */
+function topOfScreen(): { el: Element; top: number }[] {
+	const found: { el: Element; top: number }[] = [];
+	let el: Element | null = document.querySelector('main');
+	while (el) {
+		const { top } = el.getBoundingClientRect();
+		found.unshift({ el, top });
+		if (top >= 0) break;
+		el =
+			[...el.children].find((c) => {
+				const r = c.getBoundingClientRect();
+				return r.height > 0 && r.bottom > 0;
+			}) ?? null;
+	}
+	return found;
+}
+
 /** Stop the page scrolling; returns what lets go again. */
 export function lockScroll(): () => void {
 	if (holders === 0) {
@@ -34,10 +57,13 @@ export function lockScroll(): () => void {
 		const bodyOverflow = document.body.style.overflow;
 		const { scrollX: left, scrollY: top } = window;
 		const page = location.href;
+		const shown = topOfScreen();
 		const put = () => {
 			if (!staying || location.href !== page) return settled();
-			if (window.scrollX !== left || window.scrollY !== top)
-				window.scrollTo({ left, top, behavior: 'instant' });
+			const kept = top > 0 ? shown.find((s) => s.el.isConnected) : undefined;
+			const to = kept ? window.scrollY + kept.el.getBoundingClientRect().top - kept.top : top;
+			if (window.scrollX !== left || Math.abs(window.scrollY - to) >= 1)
+				window.scrollTo({ left, top: to, behavior: 'instant' });
 		};
 		root.style.overflow = 'hidden';
 		root.style.overscrollBehavior = 'none';

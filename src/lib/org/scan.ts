@@ -111,7 +111,7 @@ function maskVerbatim(text: string): string {
  * fix) re-indexes everyone's notes once; the index-version test fails until
  * it's bumped.
  */
-export const INDEX_VERSION = 2;
+export const INDEX_VERSION = 3;
 
 /** Index one org file. Produces the same `FileIndex` as `indexFileTree`. */
 export function scanFile(
@@ -130,11 +130,15 @@ export function scanFile(
 
 	// Pass 1: file keywords outside blocks (org collects them from anywhere).
 	const fileKeywords = new Map<string, string>();
+	/** org adds up the tags of every `#+filetags:` line. */
+	const tagLines: string[] = [];
 	for (const line of lines) {
 		if (line.block) continue;
 		const kw = KEYWORD_RE.exec(line.text);
-		if (kw && !fileKeywords.has(kw[1]!.toUpperCase()))
-			fileKeywords.set(kw[1]!.toUpperCase(), kw[2]!);
+		if (!kw) continue;
+		const key = kw[1]!.toUpperCase();
+		if (key === 'FILETAGS') tagLines.push(kw[2]!);
+		if (!fileKeywords.has(key)) fileKeywords.set(key, kw[2]!);
 	}
 
 	// File-level property drawer: first non-blank, non-comment content.
@@ -165,7 +169,7 @@ export function scanFile(
 	const fileDrawer = readDrawer(i);
 	const fileProps = fileDrawer?.props ?? {};
 
-	const filetags = parseTagList(fileKeywords.get('FILETAGS'));
+	const filetags = [...new Set(tagLines.flatMap(parseTagList))];
 	const title = fileKeywords.get('TITLE')?.trim() || basename(path);
 	const excluded = truthy(fileProps['ROAM_EXCLUDE']) || truthy(fileKeywords.get('ROAM_EXCLUDE'));
 	const fileId = !excluded && fileProps['ID'] ? fileProps['ID'].trim() : null;

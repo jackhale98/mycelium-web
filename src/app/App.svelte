@@ -10,6 +10,7 @@
 	import MentionMenu from './components/MentionMenu.svelte';
 	import LinkPicker from './components/LinkPicker.svelte';
 	import HabitSheet from './org/HabitSheet.svelte';
+	import ArrangeBar from './org/ArrangeBar.svelte';
 	import HeadingSheet from './org/HeadingSheet.svelte';
 	import QuickSheet from './org/QuickSheet.svelte';
 	import NoteSheet from './components/NoteSheet.svelte';
@@ -289,6 +290,7 @@
 <MathSheet />
 <ImageSheet />
 <HeadingSheet />
+<ArrangeBar />
 <MentionMenu />
 <LinkPicker />
 <HabitSheet />

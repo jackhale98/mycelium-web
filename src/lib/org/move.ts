@@ -8,11 +8,16 @@
 /// - `org-sort` (C-c ^): a heading's children, or the file's top headings, by
 ///   title, number, TODO state, priority or date. Equal ones keep their order.
 ///
+/// - Dragging in the outline: a heading goes anywhere another could start,
+///   at a level that fits there (`org-cut-subtree`, `org-paste-subtree`).
+///
 /// Text only changes places: each entry's own bytes stay as they are, except
-/// that a last line without a newline gets one when something follows it.
+/// that a last line without a newline gets one when something follows it, and
+/// that headings gain or lose stars when their level changes.
 
 import { owningHeadline, scanHeadline, subtreeEnd } from './headline';
 import { outline, type OutlineHeading } from './outline';
+import { shiftLevels } from './refile';
 import { detectEol, inLiteralBlock, splitLines, type Change, type Line } from './text';
 import { parseOrg, plainText } from './parse';
 import { DEFAULT_KEYWORD_CONFIG, type KeywordConfig } from './types';
@@ -74,6 +79,131 @@ function reorder(
 		at: (offset) => {
 			const e = entries.find((x) => offset >= x.pos && offset < x.end);
 			return e ? starts.get(e.pos)! + offset - e.pos : offset;
+		},
+	};
+}
+
+// ------------------------------------------------------------ anywhere it fits
+
+/** Somewhere a heading can go. */
+export interface Place {
+	/** Where it would start: at another heading, or the end of the last one. */
+	at: number;
+	/** The level it would have there. */
+	level: number;
+	/** The heading shown right before it there, if any. */
+	after: number | null;
+}
+
+/**
+ * Where the heading at `pos` can go as a level `level` one, in order, the
+ * place it's in included. It never lands between a heading and that heading's
+ * children in a way that would take them over: a top heading goes between top
+ * headings, whatever is under them. Where it would be more than one level
+ * below the heading before it, it goes just below that one instead.
+ *
+ * `root` keeps it under one heading (a note that is a heading); `shown` leaves
+ * out places inside what's folded.
+ */
+export function placesFor(
+	source: string,
+	pos: number,
+	level: number,
+	root: number | null = null,
+	shown: (pos: number) => boolean = () => true,
+): Place[] {
+	const all = outline(source);
+	const top = root === null ? null : all.find((h) => h.pos === root);
+	const base = (top?.level ?? 0) + 1;
+	const from = top ? top.pos + 1 : 0;
+	const to = top?.end ?? source.length;
+	const tree = all.find((h) => h.pos === pos);
+	if (!tree || pos < from || pos >= to) return [];
+	const rows = all.filter((h) => h.pos >= from && h.pos < to && shown(h.pos));
+	const others = rows.filter((h) => h.pos < tree.pos || h.pos >= tree.end);
+	const out: Place[] = [];
+	for (let i = 0; i <= others.length; i += 1) {
+		const before = others[i - 1];
+		const next = others[i];
+		const least = next?.level ?? base;
+		const most = Math.max(least, before ? before.level + 1 : base);
+		if (level < least) continue;
+		// Right before or after itself is where it is.
+		const here = !next || next.pos >= tree.end ? !before || before.pos < tree.pos : false;
+		out.push({
+			at: here ? tree.pos : (next?.pos ?? to),
+			level: Math.min(level, most),
+			after: before?.pos ?? null,
+		});
+	}
+	return out;
+}
+
+/** Its level one in (under the heading before it), or `null` when there's none to go under. */
+export function placeInward(
+	source: string,
+	pos: number,
+	root: number | null = null,
+): { at: number; level: number } | null {
+	const all = outline(source);
+	const i = all.findIndex((h) => h.pos === pos);
+	const h = all[i];
+	const before = all[i - 1];
+	if (!h || !before || before.pos === root || before.level < h.level) return null;
+	return { at: h.pos, level: h.level + 1 };
+}
+
+/** Out of the heading it's under, to right after that one; `null` at the top. */
+export function placeOutward(
+	source: string,
+	pos: number,
+	root: number | null = null,
+): { at: number; level: number } | null {
+	const all = outline(source);
+	const h = all.find((o) => o.pos === pos);
+	const parent = h && h.parent !== null ? all[h.parent]! : null;
+	if (!parent || parent.pos === root) return null;
+	return { at: parent.end, level: parent.level };
+}
+
+/**
+ * Put the heading at `pos`, with everything under it, where another starts
+ * (or one ends), at `level`. `null` when that's inside itself.
+ */
+export function placeSubtree(
+	source: string,
+	pos: number,
+	at: number,
+	level: number,
+	config: KeywordConfig = DEFAULT_KEYWORD_CONFIG,
+): Moved | null {
+	const h = owningHeadline(source, pos, config);
+	const tree = h && outline(source).find((o) => o.pos === h.line.from);
+	if (!tree || (at > tree.pos && at < tree.end)) return null;
+	const eol = detectEol(source);
+	const whole = (text: string) => (!text || text.endsWith('\n') ? text : text + eol);
+	const own = source.slice(tree.pos, tree.end);
+	const by = level - tree.level;
+	const shifted = shiftLevels(own, by);
+	const down = at >= tree.end;
+	const [from, to] = down ? [tree.pos, at] : [at, tree.end];
+	const passed = down ? source.slice(tree.end, at) : source.slice(at, tree.pos);
+	const insert = down
+		? passed
+			? whole(passed) + whole(shifted)
+			: shifted
+		: passed
+			? whole(shifted) + whole(passed)
+			: shifted;
+	const start = down ? from + whole(passed).length : from;
+	return {
+		changes: insert === source.slice(from, to) ? [] : [{ from, to, insert }],
+		at: (offset) => {
+			if (offset >= tree.pos && offset < tree.end)
+				return start + shiftLevels(own.slice(0, offset - tree.pos), by).length;
+			if (offset < from || offset >= to)
+				return offset + (offset >= to ? insert.length - (to - from) : 0);
+			return down ? offset - tree.end + from : offset + whole(shifted).length;
 		},
 	};
 }

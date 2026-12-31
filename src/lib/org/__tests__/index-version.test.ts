@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { INDEX_VERSION, scanFile } from '..';
 
 const FINGERPRINT = {
-	version: 2,
+	version: 3,
 	sha256: '7258ac069effe9ca13987652f8c6fe1fa6b00344c47c7d852c287f584f637045',
 };
 

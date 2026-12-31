@@ -134,11 +134,14 @@
 				nodeAction={false}
 				variant="sheet"
 				onclose={close}
-			/>
-			<details class="props-group">
-				<summary>Properties</summary>
-				<PropertiesEditor path={target.path} owner={target.pos} />
-			</details>
+			>
+				{#snippet extra()}
+					<section class="props-group" aria-labelledby="hs-props">
+						<h3 id="hs-props">Properties</h3>
+						<PropertiesEditor path={target.path} owner={target.pos} elsewhere={['EFFORT']} />
+					</section>
+				{/snippet}
+			</HeadingActions>
 			<TabRefused />
 			<footer>
 				<button type="button" class="btn" onclick={goTo}
@@ -155,19 +158,17 @@
 
 <style>
 	.props-group {
-		padding-top: 0.6rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+		margin-top: 0.3rem;
+		padding-top: 0.75rem;
 		border-top: 1px solid var(--border);
 	}
-	.props-group summary {
-		min-height: 2.25rem;
-		display: flex;
-		align-items: center;
+	h3 {
+		margin: 0;
 		font-size: 0.85rem;
 		font-weight: 650;
-		cursor: pointer;
-	}
-	.props-group[open] summary {
-		margin-bottom: 0.4rem;
 	}
 	.sheet {
 		width: min(34rem, calc(100vw - 2rem));
@@ -282,6 +283,9 @@
 			padding: 0.6rem 1rem calc(0.6rem + env(safe-area-inset-bottom));
 		}
 		/* All three on one row. */
+		footer .btn :global(svg) {
+			display: none;
+		}
 		footer .btn {
 			flex: 1 1 auto;
 			gap: 0.3rem;

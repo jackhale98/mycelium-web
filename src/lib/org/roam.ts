@@ -150,6 +150,8 @@ export function indexFileTree(
 	const tree = parseOrg(source, keywords);
 
 	const fileKeywords = new Map<string, string>();
+	/** org adds up the tags of every `#+filetags:` line. */
+	const tagLines: string[] = [];
 	let fileDrawer: PropertyDrawer | undefined;
 	for (const child of tree.children) {
 		if (child.type === 'property-drawer' && !fileDrawer && fileKeywords.size === 0)
@@ -162,12 +164,14 @@ export function indexFileTree(
 	}
 	// org collects in-buffer keywords from the whole file, not just the preamble.
 	walk(tree, (n) => {
-		if (n.type === 'keyword' && !fileKeywords.has(n.key.toUpperCase()))
-			fileKeywords.set(n.key.toUpperCase(), n.value);
+		if (n.type !== 'keyword') return;
+		const key = n.key.toUpperCase();
+		if (key === 'FILETAGS') tagLines.push(n.value);
+		if (!fileKeywords.has(key)) fileKeywords.set(key, n.value);
 	});
 
 	const fileProps = drawerProperties(fileDrawer);
-	const filetags = parseTagList(fileKeywords.get('FILETAGS'));
+	const filetags = [...new Set(tagLines.flatMap(parseTagList))];
 	const title = fileKeywords.get('TITLE')?.trim() || basename(path);
 	const excluded = truthy(fileProps['ROAM_EXCLUDE']) || truthy(fileKeywords.get('ROAM_EXCLUDE'));
 

@@ -8,6 +8,7 @@ import { pickState } from '../support/task-state';
 import { FakeDav } from '../support/fake-dav';
 import { FakeGraph } from '../support/fake-graph';
 import { garden, markDone, openDavVault, ready, relayDav, switchTo } from '../support/webdav-vault';
+import { more } from '../support/more';
 
 const RELAY = 'https://sync.example.test/dav/';
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -192,6 +193,7 @@ test('a running clock survives closing and reopening the app (WebDAV)', async ({
 	await page.goto('app#/node/garden-1');
 	const section = page.locator('.org-section', { hasText: 'Plant tulips' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await page.getByRole('button', { name: 'Clock in' }).click();
 	await expect(page.locator('.clockbar')).toContainText('Plant tulips');
 

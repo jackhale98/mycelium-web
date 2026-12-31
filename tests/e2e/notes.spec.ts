@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { more } from '../support/more';
 
 /// org-roam note tools: aliases, refs, renaming (with the links that used
 /// the old title), and extracting a heading into a note of its own.
@@ -29,8 +30,10 @@ test('aliases and refs are added and removed from the note details', async ({ pa
 	await open(page, `app#/node/${MYCELIAL}`);
 	await page.getByRole('button', { name: 'Details' }).click();
 	const sheet = details(page);
+	await sheet.getByRole('button', { name: 'Add alias' }).click();
 	await sheet.getByLabel('New alias').fill('Hyphal web');
 	await sheet.getByRole('region', { name: 'Aliases' }).getByRole('button', { name: 'Add' }).click();
+	await sheet.getByRole('button', { name: 'Add ref' }).click();
 	await sheet.getByLabel('New ref').fill('https://en.wikipedia.org/wiki/Mycelium');
 	await sheet.getByRole('region', { name: 'Refs' }).getByRole('button', { name: 'Add' }).click();
 	await expect(
@@ -58,6 +61,36 @@ test('aliases and refs are added and removed from the note details', async ({ pa
 	);
 });
 
+test('a note’s own tags are changed from its details, picked from those in use', async ({
+	page,
+}) => {
+	await open(page, `app#/node/${MYCELIAL}`);
+	await page.getByRole('button', { name: 'Details' }).click();
+	const sheet = details(page);
+	const field = sheet.getByRole('textbox', { name: 'Tags' });
+	await field.fill('new idea');
+	await field.press('Enter');
+	await expect(sheet.getByRole('button', { name: 'Remove tag new' })).toBeVisible();
+	await sheet.getByRole('button', { name: 'Remove tag new' }).click();
+	await expect(sheet.getByRole('button', { name: 'Remove tag new' })).toHaveCount(0);
+	// Those in use, narrowed by what's typed; picked, the field is ready for another.
+	const offered = sheet.getByRole('group', { name: 'Tags in use' });
+	await field.pressSequentially('meth');
+	await expect(offered.getByRole('button')).toHaveText([/^#meth/]);
+	const picked = (await offered.getByRole('button').innerText()).slice(1);
+	await offered.getByRole('button').click();
+	await expect(field).toBeFocused();
+	await expect(field).toHaveValue('');
+	// Escape gives up what's typed, and the sheet stays.
+	await field.pressSequentially('oops');
+	await field.press('Escape');
+	await expect(field).toHaveValue('');
+	await sheet.getByRole('button', { name: 'Close' }).click();
+	await page.goto(page.url().replace(/#.*/, '#/changes'));
+	await expect(page.locator('main')).toContainText(new RegExp(`#\\+filetags: :.*idea:${picked}:`));
+	await expect(page.locator('main')).not.toContainText('oops');
+});
+
 test('renaming a note updates the links that used its old title', async ({ page }) => {
 	await open(page, `app#/node/${MYCELIAL}`);
 	await page.getByRole('button', { name: 'Details' }).click();
@@ -78,6 +111,7 @@ test('a heading is extracted into a note of its own, keeping its ID', async ({ p
 	await open(page, `app#/node/${ORG_MODE}`);
 	const section = page.locator('.org-section', { hasText: 'Markup cheat sheet' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await page.getByRole('button', { name: 'Extract to note' }).click();
 	// The same note (its ID), now a file of its own.
 	await expect(page).toHaveURL(new RegExp(`#/node/${CHEAT_SHEET}$`));
@@ -130,6 +164,7 @@ test('refiling: the search box stays put as the results narrow', async ({ page }
 	await open(page, `app#/node/${PROJECT}`);
 	const section = page.locator('.org-section', { hasText: 'Write the self-hosting guide' }).first();
 	await section.getByRole('button', { name: /Edit heading/ }).press('Enter');
+	await more(page);
 	await page.getByRole('button', { name: 'Refile…' }).click();
 	const search = page.getByRole('searchbox', { name: 'Find a heading or file' });
 	await expect(search).toBeVisible();
@@ -157,8 +192,10 @@ test('properties are added, changed and removed; the ID stays read-only', async 
 	await open(page, `app#/node/${MYCELIAL}`);
 	await page.getByRole('button', { name: 'Details' }).click();
 	const sheet = details(page);
+	await more(page);
 	await expect(sheet.locator('code', { hasText: MYCELIAL })).toBeVisible();
 	await expect(sheet.getByRole('button', { name: 'Remove ID' })).toHaveCount(0);
+	await sheet.getByRole('button', { name: 'Add property' }).click();
 	await sheet.getByLabel('New property name').fill('CATEGORY');
 	await sheet.getByLabel('New property value').fill('biology');
 	await sheet
@@ -171,6 +208,7 @@ test('properties are added, changed and removed; the ID stays read-only', async 
 	await value.press('Enter');
 	await value.blur();
 	await expect(value).toHaveValue('fungi');
+	await sheet.getByRole('button', { name: 'Add property' }).click();
 	await sheet.getByLabel('New property name').fill('Effort');
 	await sheet.getByLabel('New property value').fill('1:30');
 	await sheet

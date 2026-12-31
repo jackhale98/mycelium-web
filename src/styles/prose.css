@@ -205,7 +205,7 @@
 	   inside its own box instead of pushing them onto lines of their own. */
 	.prose .heading-row {
 		display: grid;
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: auto minmax(0, 1fr) auto auto;
 		align-items: start;
 		gap: 0.15em 0.35em;
 	}
@@ -215,6 +215,11 @@
 	.prose .heading-row > .more {
 		grid-column: 3;
 		grid-row: 1;
+	}
+	.prose .heading-row > .grip {
+		grid-column: 4;
+		grid-row: 1;
+		align-self: start;
 	}
 	.prose .heading-row > .htags {
 		grid-column: 2 / -1;
@@ -376,6 +381,120 @@
 	.prose .node-link {
 		opacity: 0.7;
 	}
+}
+
+/* A heading's grip: drag it to move the heading, or tap it for the arrows. */
+.prose .grip {
+	display: inline-grid;
+	align-self: center;
+	place-items: center;
+	width: 1.6rem;
+	height: 1.6rem;
+	margin-left: -0.35em;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--text-faint);
+	opacity: 0;
+	cursor: grab;
+	/* A finger on it moves the heading, not the page. */
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+	transition: opacity 0.15s var(--ease);
+}
+.prose .heading-row:hover .grip,
+.prose .grip:focus-visible,
+.prose .arranging .grip {
+	opacity: 1;
+}
+.prose .grip:hover,
+.prose .grip.on {
+	background: var(--surface-2);
+	color: var(--accent);
+}
+@media (hover: none) {
+	.prose .grip {
+		opacity: 0.7;
+	}
+}
+/* Room for a finger, without making the row taller. */
+@media (pointer: coarse) {
+	.prose .grip {
+		position: relative;
+		width: 1.6rem;
+		height: 1.75rem;
+	}
+	.prose .grip::after {
+		position: absolute;
+		inset: -0.55rem -0.6rem;
+		content: '';
+	}
+}
+
+/* ---- moving a heading: the note shows its headings alone, as an outline */
+
+.prose .org-section.arranging,
+.prose .arranging > .section-body {
+	margin-top: 0;
+}
+.prose .arranging > .own-text,
+.prose .arranging > .actions,
+.prose .arranging .planning,
+.prose .arranging .htags,
+.prose .arranging .more,
+.prose .arranging .node-link {
+	display: none;
+}
+.prose .arranging .heading-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 0.35em;
+	min-height: 2.5rem;
+	padding-left: calc(var(--depth, 0) * 1.1em);
+	border-radius: 8px;
+	/* Clear of the bars above and below it. */
+	scroll-margin-block: 4.5rem 6.5rem;
+}
+@media (max-width: 720px) {
+	.prose .arranging .heading-row {
+		scroll-margin-bottom: 14rem;
+	}
+}
+.prose .arranging .heading-row > .heading {
+	grid-column: 2;
+	overflow: hidden;
+	font-family: var(--font-ui);
+	font-size: 1em;
+	line-height: 1.35;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.prose .arranging .heading-row > .grip {
+	grid-column: 3;
+	grid-row: 1;
+	align-self: center;
+}
+.prose .arranging .fold {
+	position: static;
+	align-self: center;
+	opacity: 0.6;
+}
+/* The one being moved, and what goes with it. */
+.prose .org-section.held {
+	border-radius: 8px;
+	background: var(--accent-softer);
+}
+.prose .org-section.held > .heading-row,
+.prose .org-section.held > .swipe .heading-row {
+	background: var(--accent-soft);
+	box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.prose .org-section.dragged {
+	opacity: 0.4;
 }
 
 /* Touch screens: a task heading's swipe reaches the same sheet, so its gear

@@ -12,7 +12,12 @@ import {
 	canSort,
 	moveListItem,
 	moveSubtree,
+	outline,
+	placeInward,
 	placeOf,
+	placeOutward,
+	placesFor,
+	placeSubtree,
 	sortSubtrees,
 	type Moved,
 	type SortKey,
@@ -79,6 +84,117 @@ describe('moving a heading', () => {
 	it('takes no notice of stars inside a source block', () => {
 		const src = '* A\n#+begin_src org\n* not one\n#+end_src\n* B\n';
 		expect(move(src, '* A', 1)).toBe('* B\n* A\n#+begin_src org\n* not one\n#+end_src\n');
+	});
+});
+
+describe('moving a heading anywhere it fits', () => {
+	const doc = '* A\n** A1\n*** A1a\n** A2\n* B\n** B1\n* C\n';
+	const name = (pos: number | null) => (pos === null ? null : /\S+$/m.exec(doc.slice(pos))![0]);
+	const places = (of: string, level: number, root?: string, hidden: string[] = []) =>
+		placesFor(
+			doc,
+			doc.indexOf(`* ${of}\n`) - level + 1,
+			level,
+			root ? doc.indexOf(`* ${root}\n`) : null,
+			(pos) => !hidden.includes(name(pos)!),
+		).map((p) => `${name(p.after) ?? '-'} ${p.level}`);
+	it('offers every gap that takes over no other heading’s children', () => {
+		expect(places('A2', 2)).toEqual(['- 1', 'A 2', 'A1a 2', 'B 2', 'B1 2', 'C 2']);
+		// A top heading goes between top headings.
+		expect(places('B', 1)).toEqual(['- 1', 'A2 1', 'C 1']);
+		// A level is never skipped: under A it's a child of A.
+		expect(places('A1a', 3)).toEqual(['- 1', 'A 2', 'A1 3', 'A2 3', 'B 2', 'B1 3', 'C 2']);
+	});
+	it('keeps to a heading that is a note, and out of what’s folded', () => {
+		expect(places('A2', 2, 'A')).toEqual(['- 2', 'A1a 2']);
+		expect(places('A2', 2, undefined, ['A1a', 'B1'])).toEqual(['- 1', 'A 2', 'A1 2', 'B 2', 'C 2']);
+	});
+	it('goes in and out, taking no one along', () => {
+		const at = (of: string) => doc.search(new RegExp(`^\\*+ ${of}$`, 'm'));
+		const go = (of: string, p: { at: number; level: number } | null) =>
+			p && done(doc, placeSubtree(doc, at(of), p.at, p.level, kw));
+		expect(go('A2', placeInward(doc, at('A2')))).toBe(doc.replace('** A2', '*** A2'));
+		expect(go('B', placeInward(doc, at('B')))).toBe(doc.replace('* B\n** B1', '** B\n*** B1'));
+		expect(go('A1', placeOutward(doc, at('A1')))).toBe(
+			'* A\n** A2\n* A1\n** A1a\n* B\n** B1\n* C\n',
+		);
+		expect(placeInward(doc, at('A'))).toBeNull();
+		expect(placeInward(doc, at('A1'))).toBeNull();
+		expect(placeOutward(doc, at('A'))).toBeNull();
+		expect(placeOutward(doc, at('A1'), at('A'))).toBeNull();
+	});
+	it('refuses a place inside itself', () => {
+		expect(placeSubtree(doc, 0, doc.indexOf('** A2'), 2, kw)).toBeNull();
+	});
+	it('gives a last line without a newline one', () => {
+		expect(done('* A\r\n* B', placeSubtree('* A\r\n* B', 5, 0, 1, kw))).toBe('* B\r\n* A\r\n');
+		expect(done('* A\n* B', placeSubtree('* A\n* B', 0, 7, 1, kw))).toBe('* B\n* A\n');
+	});
+
+	/** An outline whose headings are numbered, so each can be told apart. */
+	function numbered(r: (n: number) => number) {
+		let level = 0;
+		let out = r(2) ? 'Before.\n' : '';
+		for (let i = 0; i < 2 + r(9); i += 1) {
+			level = Math.max(1, Math.min(level + 1, level - 1 + r(3)));
+			out += `${'*'.repeat(level)} h${i}\n${r(2) ? `text ${i}\n` : ''}${'\n'.repeat(r(3))}`;
+		}
+		return r(4) ? out : out.replace(/\n+$/, '');
+	}
+	/** Each heading's parent and level. */
+	const family = (source: string) => {
+		const all = outline(source);
+		const title = (i: number) => /h\d+/.exec(source.slice(all[i]!.pos))![0];
+		return new Map(
+			all.map((h, i) => [
+				title(i),
+				{ parent: h.parent === null ? null : title(h.parent), level: h.level, pos: h.pos },
+			]),
+		);
+	};
+	it('changes nothing but where it is, wherever it goes', () => {
+		const r = random(5);
+		let tried = 0;
+		for (let n = 0; n < 300; n += 1) {
+			const source = numbered(r);
+			const before = family(source);
+			const of = `h${r(before.size)}`;
+			const { pos, level } = before.get(of)!;
+			const all = placesFor(source, pos, 1 + r(4));
+			for (const p of [...all, placeInward(source, pos), placeOutward(source, pos)]) {
+				if (!p) continue;
+				tried += 1;
+				const m = placeSubtree(source, pos, p.at, p.level, kw)!;
+				const text = applyChanges(source, m.changes);
+				const after = family(text);
+				// The same lines, but for its own stars.
+				const lines = (s: string) =>
+					s.replace(/^\*+/gm, '*').replace(/\n?$/, '\n').split('\n').sort();
+				expect(lines(text)).toEqual(lines(source));
+				expect(after.get(of)!.level).toBe(p.level);
+				const own = outline(source).find((h) => h.pos === pos)!;
+				for (const [title, was] of before) {
+					const now = after.get(title)!;
+					expect(m.at(was.pos), `${title} in ${JSON.stringify([source, of, p])}`).toBe(now.pos);
+					if (title === of) continue;
+					expect(now.parent).toBe(was.parent);
+					const inside = was.pos > own.pos && was.pos < own.end;
+					expect(now.level).toBe(was.level + (inside ? p.level - level : 0));
+				}
+			}
+		}
+		expect(tried).toBeGreaterThan(1000);
+	});
+	it('one place on is where moving it down takes it', () => {
+		const r = random(9);
+		for (let n = 0; n < 300; n += 1) {
+			const source = numbered(r);
+			const { pos, level } = family(source).get('h0')!;
+			const next = outline(source).find((h) => h.pos > pos && h.level <= level);
+			const down = moveSubtree(source, pos, 1, kw);
+			if (!down || !next) continue;
+			expect(done(source, placeSubtree(source, pos, next.end, level, kw))).toBe(done(source, down));
+		}
 	});
 });
 
@@ -201,6 +317,7 @@ function emacs(cases: Case[]): (string | null)[] {
                   (pcase (alist-get 'op c)
                     ("down" (org-move-subtree-down))
                     ("up" (org-move-subtree-up))
+                    ("in" (let ((org-auto-align-tags nil)) (org-demote-subtree)))
                     ("item-down" (org-move-item-down))
                     ("item-up" (org-move-item-up))
                     (key (org-sort-entries nil (string-to-char key))))
@@ -265,6 +382,22 @@ describe.skipIf(!hasEmacs)('the same as Emacs', () => {
 				JSON.stringify(c),
 			).toBe(theirs[i]),
 		);
+	}, 60_000);
+
+	it('takes headings a level in', () => {
+		const r = random(31);
+		const cases: Case[] = [];
+		while (cases.length < 100) {
+			const text = outlineText(r);
+			const heads = [...text.matchAll(/^\*+ /gm)].map((m) => m.index);
+			const at = heads[r(heads.length)]!;
+			if (placeInward(text, at)) cases.push({ text, at: at + 1, op: 'in' });
+		}
+		const theirs = emacs(cases);
+		cases.forEach((c, i) => {
+			const p = placeInward(c.text, c.at - 1)!;
+			expect(done(c.text, placeSubtree(c.text, c.at - 1, p.at, p.level, kw))).toBe(theirs[i]);
+		});
 	}, 60_000);
 
 	it('sorts headings', () => {

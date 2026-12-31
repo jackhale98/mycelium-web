@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Headline, OrgNode, Planning, PropertyDrawer, Section } from 'uniorg';
-	import { parseTimestamp, startOf } from '$lib/org';
+	import { parseTimestamp, plainText, startOf } from '$lib/org';
 	import { tsLabel } from '../util';
 	import Icon from '../components/Icon.svelte';
 	import SwipeRow from '../components/SwipeRow.svelte';
@@ -12,6 +12,7 @@
 	import HeadingActions from './HeadingActions.svelte';
 	import Inline from './OrgInline.svelte';
 	import TodoChip from './TodoChip.svelte';
+	import { arrange, grip } from './arrange.svelte';
 	import type { RenderContext } from './context';
 	import { folds, type Visibility } from '../folds.svelte';
 
@@ -73,15 +74,14 @@
 		if (source && headline) folds.cycle(ctx.path, source, startOf(headline));
 	}
 	let editing = $state(false);
-	// It moved here with its tray open.
-	$effect(() => {
-		const at = app.trayAt;
-		if (!ctx.interactive || at?.path !== ctx.path || at.pos !== offset) return;
-		editing = true;
-		app.trayAt = null;
-	});
 
 	const offset = $derived(headline ? startOf(headline) : 0);
+
+	// Moving headings: the note shows them alone, each by its grip.
+	const mine = $derived({ path: ctx.path, pos: offset, root: ctx.root ?? null });
+	const movable = $derived(ctx.interactive && arrange.possible(ctx.path, mine.root));
+	const arranging = $derived(ctx.interactive && arrange.held?.path === ctx.path);
+	const held = $derived(arranging && arrange.held?.pos === offset);
 	const dates = $derived({
 		SCHEDULED: planning?.scheduled ? parseTimestamp(planning.scheduled.rawValue) : null,
 		DEADLINE: planning?.deadline ? parseTimestamp(planning.deadline.rawValue) : null,
@@ -103,7 +103,16 @@
 </script>
 
 {#if headline && !headline.commented && !hidden}
-	<section class="org-section" data-level={headline.level} data-pos={offset}>
+	<section
+		class="org-section"
+		class:arranging
+		class:held
+		class:dragged={held && arrange.dragging}
+		style:--depth={arranging ? arrange.depth(mine, headline.level) : undefined}
+		data-level={headline.level}
+		data-pos={offset}
+		data-own={ctx.interactive || undefined}
+	>
 		{#if swipe}
 			<!-- The heading and its dates swipe together, as one task. -->
 			<SwipeRow main={swipe.main} actions={swipe.actions}
@@ -128,7 +137,7 @@
 		{/if}
 		{#if showText}
 			{#if !swipe}{@render planningRow()}{/if}
-			<div class="section-body"><Blocks nodes={text} {ctx} /></div>
+			<div class="section-body own-text"><Blocks nodes={text} {ctx} /></div>
 		{/if}
 		{#if open && kids.length}
 			<div class="section-body"><Blocks nodes={kids} {ctx} /></div>
@@ -189,6 +198,17 @@
 						app.headingSheet = { path: ctx.path, pos: offset };
 					else editing = !editing;
 				}}><Icon name="settings" size={15} /></button
+			>
+		{/if}
+		{#if movable}
+			<button
+				type="button"
+				class="grip"
+				class:on={held}
+				aria-expanded={held}
+				aria-label={`Move “${plainText(h.children)}”`}
+				title="Drag to move it, or click for arrows"
+				use:grip={mine}><Icon name="grip" size={16} /></button
 			>
 		{/if}
 		{#if h.tags.length}
