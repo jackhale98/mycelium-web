@@ -18,6 +18,9 @@ export function shortDate(iso: string): string {
 	return `${dayNameFor(iso)}, ${MONTHS[(m ?? 1) - 1]} ${d}`;
 }
 
+/** `2026-10-20` → `Oct`. */
+export const shortMonth = (iso: string): string => MONTHS[Number(iso.slice(5, 7)) - 1] ?? '';
+
 /** `2026-10-20` → `Tuesday, October 20`-style long form. */
 export function longDate(iso: string): string {
 	const [y, m, d] = iso.split('-').map(Number);

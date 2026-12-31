@@ -106,6 +106,10 @@ test('a swipe right marks a task done, and another opens it again', async ({ pag
 	await expect(page.getByRole('checkbox')).toHaveCount(0);
 	await swipe(page, 'Review', 260);
 	await expect.poll(() => read(page, 'work.org')).toContain('* DONE Review');
+	// It's out of the way at once, with an Undo; among the done ones, a swipe reopens it.
+	await expect(row(page, 'Review')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+	await page.getByRole('button', { name: 'Show 1 recently done' }).click();
 	await swipe(page, 'Review', 260);
 	await expect.poll(() => read(page, 'work.org')).toContain('* TODO Review');
 });
@@ -394,4 +398,39 @@ test.describe('on a phone', () => {
 		await page.getByRole('navigation', { name: 'Quick navigation' }).getByText('Home').tap();
 		await expect(panel).toBeHidden();
 	});
+});
+
+test('done tasks are out of the agenda’s way until asked for', async ({ page }) => {
+	await folder(page, {
+		'tasks.org': `* TODO Water the beds\nSCHEDULED: <${day()}>\n* DONE Sow peas\nCLOSED: [${day(-1)}]\n`,
+	});
+	await page.goto('app#/agenda');
+	await expect(page.getByRole('link', { name: /Water the beds/ })).toBeVisible();
+	const peas = page.getByRole('link', { name: /Sow peas/ });
+	await expect(peas).toHaveCount(0);
+	await page.getByRole('button', { name: 'Show 1 recently done' }).click();
+	await expect(peas).toBeVisible();
+	// Remembered, until hidden again.
+	await page.reload();
+	await expect(peas).toBeVisible();
+	await page.getByRole('button', { name: 'Hide done' }).click();
+	await expect(peas).toHaveCount(0);
+});
+
+test('daily notes on the home page say which month they’re from', async ({ page }) => {
+	await folder(page, {
+		'n.org': ':PROPERTIES:\n:ID: n\n:END:\n#+title: N\n',
+		'2024-03-05.org': 'x',
+	});
+	await page.evaluate(async () => {
+		const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('notes');
+		const dir = await root.getDirectoryHandle('daily', { create: true });
+		const out = await (
+			await dir.getFileHandle('2024-03-05.org', { create: true })
+		).createWritable();
+		await out.write(':PROPERTIES:\n:ID: d\n:END:\n#+title: 2024-03-05\n\nRain.\n');
+		await out.close();
+		dispatchEvent(new Event('focus'));
+	});
+	await expect(page.getByRole('link', { name: /Mar 5 Tuesday · 2024/i })).toBeVisible();
 });

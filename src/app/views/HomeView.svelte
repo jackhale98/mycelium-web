@@ -7,7 +7,7 @@
 	import { app } from '../state.svelte';
 	import { currentHour, todayDate } from '../today.svelte';
 	import { addDays } from '$lib/org';
-	import { longDate, relativeDay } from '../util';
+	import { longDate, relativeDay, shortMonth } from '../util';
 
 	const today = $derived(todayDate());
 	/** A week since the last weekly review (or none yet, with tasks to review). */
@@ -153,10 +153,16 @@
 					{@const node = app.vault.fileNode(app.dailyPath(date))}
 					<li>
 						<a href={href.daily(date)}>
-							<span class="day-num">{date.slice(8)}</span>
+							<span class="day-num"
+								><span class="mon">{shortMonth(date)}</span> {Number(date.slice(8))}</span
+							>
 							<span class="day-text">
 								<span class="day-name"
-									>{longDate(date).split(',')[0]}{date === today ? ' · Today' : ''}</span
+									>{longDate(date).split(',')[0]}{date === today
+										? ' · Today'
+										: date.slice(0, 4) === today.slice(0, 4)
+											? ''
+											: ` · ${date.slice(0, 4)}`}</span
 								>
 								<span class="day-sub">{node ? excerpt(node.file) || 'Empty' : ''}</span>
 							</span>
@@ -170,9 +176,9 @@
 	<section class="recent" aria-labelledby="recent-h">
 		<h2 id="recent-h" class="section-title">Recently added</h2>
 		<ul class="cards">
-			{#each recent as node (node.id)}
+			{#each recent as node (node.file)}
 				<li>
-					<a class="note-card" href={href.node(node.id)}>
+					<a class="note-card" href={app.nodeHref(node)}>
 						<span class="note-title">{node.title}</span>
 						<span class="note-excerpt">{excerpt(node.file)}</span>
 						<span class="note-tags"
@@ -350,11 +356,13 @@
 	.days a:hover {
 		background: var(--surface-2);
 	}
+	/* A leaf of a calendar: the month over the day. */
 	.day-num {
 		display: grid;
-		place-items: center;
-		width: 2.4rem;
-		height: 2.4rem;
+		align-content: center;
+		justify-items: center;
+		width: 2.6rem;
+		height: 2.75rem;
 		flex: none;
 		border-radius: 10px;
 		background: var(--accent-softer);
@@ -363,6 +371,14 @@
 		font-size: 1.15rem;
 		font-weight: 600;
 		font-variant-numeric: lining-nums;
+		line-height: 1.1;
+	}
+	.mon {
+		font-family: var(--font-ui);
+		font-size: 0.66rem;
+		font-weight: 700;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
 	}
 	.day-text {
 		display: flex;

@@ -142,6 +142,29 @@
 		};
 	}
 
+	// What's done is out of the way until asked for (or filtered for); remembered here.
+	const DONE_KEY = 'mycelium:agenda-done';
+	const readDone = () => {
+		try {
+			return localStorage.getItem(DONE_KEY) === 'show';
+		} catch {
+			return false;
+		}
+	};
+	let showDone = $state(readDone());
+	function toggleDone() {
+		showDone = !showDone;
+		try {
+			if (showDone) localStorage.setItem(DONE_KEY, 'show');
+			else localStorage.removeItem(DONE_KEY);
+		} catch {
+			// Not remembered: fine.
+		}
+	}
+	const RECENT = 8;
+	const doneAsked = $derived(filter.states.some((s) => app.vault.isDone(s)));
+	const recentlyDone = $derived(groups.done.slice(0, RECENT));
+
 	const sections = $derived(
 		[
 			{ id: 'overdue', title: 'Overdue', items: groups.overdue, empty: '' },
@@ -154,7 +177,12 @@
 			},
 			{ id: 'later', title: 'Later', items: groups.later, empty: '' },
 			{ id: 'unscheduled', title: 'Unscheduled', items: groups.unscheduled, empty: '' },
-			{ id: 'done', title: 'Recently done', items: groups.done.slice(0, 8), empty: '' },
+			{
+				id: 'done',
+				title: 'Recently done',
+				items: showDone || doneAsked ? recentlyDone : [],
+				empty: '',
+			},
 		]
 			.map((s) => (filtered ? { ...s, empty: 'Nothing matches the filters.' } : s))
 			.filter(
@@ -397,6 +425,13 @@
 				/>
 			</section>
 		{/each}
+		{#if recentlyDone.length && !doneAsked}
+			<button type="button" class="btn small show-done" onclick={toggleDone}
+				><Icon name={showDone ? 'eyeOff' : 'check'} size={14} />{showDone
+					? 'Hide done'
+					: `Show ${recentlyDone.length} recently done`}</button
+			>
+		{/if}
 	{/if}
 	<ClockReport {today} />
 </div>
@@ -493,6 +528,9 @@
 		color: var(--text-2);
 		font-weight: 600;
 		cursor: pointer;
+	}
+	.show-done {
+		margin-top: 0.75rem;
 	}
 	.week-nav {
 		display: flex;
