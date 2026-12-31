@@ -15,7 +15,7 @@ import {
 import type { LoadProgress } from '$lib/git/workspace';
 import { exclusive } from '$lib/store/lock';
 import { mergeText, type Resolution } from '$lib/git/merge';
-import { detectKeywords, detectLayout, inVault } from '$lib/vault/layout';
+import { detectVault, inVault } from '$lib/vault/layout';
 import type { VaultFile } from '$lib/vault/vault';
 import { syncFolder, type Base, type SyncResult } from './engine';
 import { RemoteAuthError, RemoteError, syncable } from './remote';
@@ -87,10 +87,7 @@ export class CloudWorkspace {
 		try {
 			await ws.#download(onProgress);
 			const files = await db().files.where('vaultId').equals(record.id).toArray();
-			record.layout = detectLayout(
-				files.map((f) => ({ path: f.path, hasId: /^[ \t]*:ID:[ \t]+\S/im.test(f.source) })),
-			);
-			record.keywords = detectKeywords(files.map((f) => f.source));
+			Object.assign(record, detectVault(files));
 			// Indexed with the default keywords during download: index again with the vault's own.
 			await ws.clearCache();
 			await db().vaults.put(record);
@@ -495,6 +492,39 @@ export class CloudWorkspace {
 				files.map((f) => ({ ...f, index: undefined as unknown as CachedFile['index'] })),
 			);
 		});
+	}
+
+	/**
+	 * Start the index afresh, and have the next sync compare every file with the
+	 * service instead of asking what changed. A copy that went missing here is
+	 * downloaded again, and text here that was never sent counts as an edit (so
+	 * it's uploaded, or merged). `load` then indexes every note again.
+	 */
+	async resync(): Promise<{ edited: string[] }> {
+		const edited: string[] = [];
+		await db().transaction('rw', db().files, db().syncbase, db().vaults, async () => {
+			const mine = { vaultId: this.record.id };
+			const files = new Map((await db().files.where(mine).toArray()).map((f) => [f.path, f]));
+			const bases = new Map((await db().syncbase.where(mine).toArray()).map((b) => [b.path, b]));
+			const pending = (await db().vaults.get(this.record.id))?.cloud?.pending ?? [];
+			for (const [path, base] of bases)
+				if (!files.has(path) && !pending.includes(path)) await db().syncbase.delete(base.key);
+			for (const [path, file] of files) {
+				const base = bases.get(path);
+				// (One that isn't UTF-8 is never sent.)
+				if (pending.includes(path) || base?.encoding === 'other') continue;
+				if (base?.source !== file.source) edited.push(path);
+			}
+			await this.#updateCloud((now) => ({
+				cursor: null,
+				pending: [...new Set([...now.pending, ...edited])],
+			}));
+			// No notes where the layout says: they were moved to another folder.
+			if (files.size && ![...files.keys()].some((p) => inVault(this.record.layout, p)))
+				await this.updateRecord({ layout: detectVault([...files.values()]).layout });
+		});
+		await this.clearCache();
+		return { edited };
 	}
 
 	/** Forget the vault here. The folder in the service is untouched. */

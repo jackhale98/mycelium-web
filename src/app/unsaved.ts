@@ -35,6 +35,11 @@ export class Unsaved {
 		};
 	}
 
+	/** `path` was replaced (a discard, a pull): an edit before that isn't to come back. */
+	forget(path: string) {
+		this.#edits.delete(path);
+	}
+
 	clear() {
 		this.#edits.clear();
 	}

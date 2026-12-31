@@ -35,21 +35,30 @@
 	let url = $state<string | null>(null);
 	let missing = $state(false);
 
+	let shown = '';
 	$effect(() => {
 		const list = candidates;
+		// (Again when files change: a pull may bring the picture, or a new version.)
+		void app.urlsRev;
 		let cancelled = false;
-		url = null;
-		missing = false;
+		if (shown !== list.join('\n')) {
+			url = null;
+			missing = false;
+			shown = list.join('\n');
+		}
 		void (async () => {
 			for (const p of list) {
 				const u = await app.fileUrl(p);
 				if (cancelled) return;
 				if (u) {
 					url = u;
+					missing = false;
 					return;
 				}
 			}
-			if (!cancelled) missing = true;
+			if (cancelled) return;
+			url = null;
+			missing = true;
 		})();
 		return () => (cancelled = true);
 	});

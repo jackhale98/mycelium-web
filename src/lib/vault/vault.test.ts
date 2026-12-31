@@ -85,3 +85,57 @@ describe('Vault', () => {
 		expect(indexFileTree('a.org', v.file('a.org')!.source).headlines).toEqual(index.headlines);
 	});
 });
+
+describe('a vault whose files change', () => {
+	const note = (id: string, title: string, body = '') =>
+		`:PROPERTIES:\n:ID: ${id}\n:END:\n#+title: ${title}\n\n${body}\n`;
+	const shape = (v: Vault) => ({
+		files: [...v.files.keys()],
+		nodes: [...v.nodes].map(([id, n]) => [id, n.file]),
+		titles: [...v.titles],
+		tags: [...v.tags].map(([t, ids]) => [t, [...ids]]),
+		backlinks: [...v.backlinks].map(([id, l]) => [id, l.map((b) => [b.from.file, b.pos])]),
+		duplicates: [...v.duplicates],
+	});
+
+	it('is what it would be read afresh, whatever came and went', () => {
+		// Few ids, titles and paths, so that they clash.
+		let seed = 7;
+		const pick = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+		const files: Record<string, string> = {};
+		const live = Vault.fromSources({});
+		for (let round = 0; round < 150; round++) {
+			const changes = Array.from({ length: 1 + pick(4) }, () => ({
+				path: `${'abcdefgh'[pick(8)]}.org`,
+				source:
+					pick(4) === 0
+						? null
+						: note(
+								`n${pick(6)}`,
+								`Title ${pick(4)}`,
+								`[[id:n${pick(6)}][x]] [[id:n${pick(6)}][y]]`,
+							),
+			}));
+			live.apply(changes);
+			for (const { path, source } of changes)
+				if (source === null) delete files[path];
+				else files[path] = source;
+			expect(shape(live)).toEqual(shape(Vault.fromSources({ ...files })));
+		}
+	});
+
+	it('keeps the links of a copied note apart from the first one’s', () => {
+		const v = Vault.fromSources({
+			'a.org': note('a', 'A', 'See [[id:b][B]].'),
+			'b.org': note('b', 'B'),
+			'copy.org': note('a', 'A', 'See [[id:b][B]].'),
+		});
+		expect(v.backlinksOf('b').map((g) => [g.from.file, g.links.length])).toEqual([
+			['a.org', 1],
+			['copy.org', 1],
+		]);
+		const { duplicates, notes, links, broken } = v.check();
+		expect(duplicates.map((d) => d.map((n) => n.file))).toEqual([['a.org', 'copy.org']]);
+		expect([notes, links, broken.length]).toEqual([2, 2, 0]);
+	});
+});

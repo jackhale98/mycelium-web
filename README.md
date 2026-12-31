@@ -124,6 +124,10 @@ Successor to the Tauri app [jackhale98/mycelium](https://github.com/jackhale98/m
   diffs (reverting a whole file or just one block of it), write commit
   messages, and pull/push/branch when you choose (auto-commit is opt-in). Pulls never overwrite uncommitted work; conflicts
   get a side-by-side resolver.
+- **Links that keep up.** Backlinks and the graph follow every pull, branch
+  switch and change made outside the app. If something looks wrong, Settings →
+  Vault → Resync database rebuilds them from your files and lists broken links
+  and IDs used twice.
 - **Dropbox, OneDrive, SharePoint or WebDAV (Nextcloud…), synced
   automatically:** pick your org-roam folder and edits upload a few seconds
   later; changes from Emacs or another device come in when you open or return

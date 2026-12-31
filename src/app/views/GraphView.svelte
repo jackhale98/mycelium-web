@@ -70,7 +70,10 @@
 			depth,
 		});
 	});
-	const focusNode = $derived(focus ? app.vault.node(focus) : undefined);
+	const focusNode = $derived.by(() => {
+		void app.rev;
+		return focus ? app.vault.node(focus) : undefined;
+	});
 	const ranked = $derived(
 		[...graph.nodes].sort((a, b) => b.degree - a.degree || a.title.localeCompare(b.title)),
 	);

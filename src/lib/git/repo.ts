@@ -7,7 +7,9 @@
 
 import git, {
 	Errors,
+	STAGE,
 	TREE,
+	WORKDIR,
 	type HttpClient,
 	type PromiseFsClient,
 	type ReadCommitResult,
@@ -135,20 +137,12 @@ export class GitRepo {
 	 * Clone the repository. Full history is kept so it can be browsed later.
 	 * An empty remote (no commits yet) becomes an empty local repository on
 	 * the requested branch (or `main`), ready for a first commit and push.
+	 * Returns the remote's branches.
 	 */
-	async clone(onProgress?: (p: Progress) => void): Promise<void> {
+	async clone(onProgress?: (p: Progress) => void): Promise<string[]> {
 		if (!this.config.url) throw new Error('This vault has no remote to clone from');
 		onProgress?.({ phase: 'Contacting the git host', loaded: 0, total: 0 });
-		const info = await git.getRemoteInfo2({
-			http: this.http,
-			url: this.config.url,
-			...(this.config.corsProxy ? { corsProxy: this.config.corsProxy } : {}),
-			...this.#auth(),
-			protocolVersion: 1,
-		});
-		const heads = (info.refs ?? [])
-			.filter((r) => r.ref.startsWith('refs/heads/'))
-			.map((r) => r.ref.slice('refs/heads/'.length));
+		const { heads, target } = await this.#remoteHeads(this.config.url);
 		if (heads.length === 0) {
 			const branch = this.config.branch ?? 'main';
 			await git.init({ ...this.#local(), defaultBranch: branch });
@@ -161,7 +155,7 @@ export class GitRepo {
 			});
 			this.config.branch = branch;
 			await this.flush();
-			return;
+			return heads;
 		}
 		if (this.config.branch && !heads.includes(this.config.branch)) {
 			throw new Error(
@@ -169,7 +163,6 @@ export class GitRepo {
 			);
 		}
 		// The remote's default branch, from HEAD's symref (falls back to the only/first branch).
-		const target = (info.refs ?? []).find((r) => r.ref === 'HEAD')?.target;
 		const branch =
 			this.config.branch ??
 			(target?.startsWith('refs/heads/') ? target.slice('refs/heads/'.length) : null) ??
@@ -184,6 +177,29 @@ export class GitRepo {
 		});
 		this.config.branch = await this.branch();
 		await this.flush();
+		return heads;
+	}
+
+	/** The remote's branches, and what its HEAD points at. */
+	async #remoteHeads(url: string): Promise<{ heads: string[]; target: string | undefined }> {
+		const { refs = [] } = await git.getRemoteInfo2({
+			http: this.http,
+			url,
+			...(this.config.corsProxy ? { corsProxy: this.config.corsProxy } : {}),
+			...this.#auth(),
+			protocolVersion: 1,
+		});
+		return {
+			heads: refs
+				.filter((r) => r.ref.startsWith('refs/heads/'))
+				.map((r) => r.ref.slice('refs/heads/'.length)),
+			target: refs.find((r) => r.ref === 'HEAD')?.target,
+		};
+	}
+
+	/** The branches the remote has now. Only their names are fetched. */
+	async listRemoteBranches(): Promise<string[]> {
+		return this.config.url ? (await this.#remoteHeads(this.config.url)).heads : [];
 	}
 
 	/** Start a local-only repository with an initial commit of `files`. */
@@ -281,6 +297,7 @@ export class GitRepo {
 
 	/** Stage exactly these paths (additions, edits and deletions) and commit them. */
 	async commitPaths(paths: readonly string[], message: string): Promise<string> {
+		await this.#resetIndex();
 		for (const path of paths) {
 			if ((await this.readWorkingBytes(path)) === null)
 				await git.remove({ ...this.#local(), filepath: path });
@@ -289,6 +306,66 @@ export class GitRepo {
 		const oid = await git.commit({ ...this.#local(), message, author: this.#author() });
 		await this.flush();
 		return oid;
+	}
+
+	/**
+	 * Make the index say what HEAD does. They part when a pull or switch was cut
+	 * short (a phone closing the page): HEAD moves first, and a commit made from
+	 * the index as it was would quietly undo what had been pulled.
+	 */
+	async #resetIndex(): Promise<void> {
+		if (!(await this.head().catch(() => null))) return;
+		const off: string[] = [];
+		await git.walk({
+			...this.#local(),
+			trees: [TREE({ ref: 'HEAD' }), STAGE()],
+			map: async (path, [head, stage]) => {
+				if (path === '.') return true;
+				const [a, b] = await Promise.all([head?.type(), stage?.type()]);
+				if (a === 'tree' || b === 'tree') return true;
+				if ((await head?.oid()) !== (await stage?.oid())) off.push(path);
+				return true;
+			},
+		});
+		for (const filepath of off) await git.resetIndex({ ...this.#local(), filepath, ref: 'HEAD' });
+	}
+
+	/**
+	 * Finish a pull or switch that was cut short: files that still have an older
+	 * committed text (or are missing) get HEAD's. Text that was never committed
+	 * is someone's edit: it's left as it is, and returned. `dirty` lists the edits
+	 * already known about.
+	 */
+	async settle(
+		dirty: ReadonlySet<string> = new Set(),
+	): Promise<{ restored: string[]; edited: string[] }> {
+		const head = await this.files(() => true);
+		const there = new Set<string>();
+		await git.walk({
+			...this.#local(),
+			trees: [WORKDIR()],
+			map: async (path, [entry]) => {
+				if (path === '.git') return null;
+				if ((await entry?.type()) === 'blob') there.add(path);
+				return true;
+			},
+		});
+		const restored: string[] = [];
+		const edited: string[] = [];
+		for (const path of new Set([...head.keys(), ...there])) {
+			if (dirty.has(path)) continue;
+			const bytes = there.has(path) ? await this.readWorkingBytes(path) : null;
+			const oid = bytes && (await git.hashBlob({ object: bytes })).oid;
+			if (oid === (head.get(path) ?? null)) continue;
+			const committed = !oid || (await this.readBlobBytes(oid).then(Boolean, () => false));
+			if (!committed) edited.push(path);
+			// (One HEAD doesn't have is left over from another branch, and does no harm.)
+			else if (head.has(path)) restored.push(path);
+		}
+		await this.#resetIndex();
+		await this.#checkout(await this.branch(), restored);
+		await this.flush();
+		return { restored, edited };
 	}
 
 	/** Write files and commit them in one step. Returns the new commit id. */
@@ -516,12 +593,21 @@ export class GitRepo {
 			});
 			if (unsupported.length) return { status: 'unsupported-conflict', paths: unsupported };
 			if (conflicts.length) return { status: 'conflict', conflicts };
-			await git.commit({
+			const merge = await git.commit({
 				...this.#local(),
 				message: `Merge ${REMOTE}/${branch}`,
 				author: this.#author(),
 				tree: tree ?? (await git.writeTree({ ...this.#local(), tree: [] })),
 				parent: [local, remote],
+				noUpdateBranch: true,
+			});
+			// The commit is stored before the branch points at it.
+			await this.flush();
+			await git.writeRef({
+				...this.#local(),
+				ref: `refs/heads/${branch}`,
+				value: merge,
+				force: true,
 			});
 			const changed = await this.changedPaths(local, await this.head());
 			await this.#checkout(branch, changed);

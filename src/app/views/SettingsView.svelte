@@ -4,6 +4,7 @@
 	import { SWIPE_LABELS } from '../swipe';
 	const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
 	import RemindersSettings from '../components/RemindersSettings.svelte';
+	import ResyncPanel from '../components/ResyncPanel.svelte';
 	import StuckEditor from '../components/StuckEditor.svelte';
 	import { serviceLabel } from '$lib/sync/services';
 	import type { CommitSummary } from '$lib/git/repo';
@@ -43,6 +44,11 @@
 	let roamDir = $state(app.layout.roamDir);
 	let dailyDir = $state(app.layout.dailyDir);
 	let dailyFormat = $state(app.layout.dailyFormat);
+	// It may be found to be another one meanwhile (a resync, a pull).
+	const layoutNow = $derived(JSON.stringify(app.layout));
+	$effect(() => {
+		({ roamDir, dailyDir, dailyFormat } = JSON.parse(layoutNow) as typeof app.layout);
+	});
 	let imageDir = $state(app.imageDir);
 	let saved = $state<string | null>(null);
 	let history = $state<CommitSummary[] | null>(null);
@@ -518,7 +524,15 @@
 			</section>
 		{/if}
 		{#if vault}
-			{#if !vault.cloud}
+			{#if vault.kind === 'folder'}
+				<section class="panel stack" aria-labelledby="conn-h">
+					<h2 id="conn-h">Folder on this computer</h2>
+					<p class="hint">
+						<strong>{vault.name}</strong>: edits are written straight to its files. Changes made
+						there by other programs show up here.
+					</p>
+				</section>
+			{:else if !vault.cloud}
 				<form class="panel stack" onsubmit={saveConnection} aria-labelledby="conn-h">
 					<h2 id="conn-h">Repository</h2>
 					<dl class="facts">
@@ -604,7 +618,9 @@
 				<div class="row"><button class="btn primary" type="submit">Save and re-index</button></div>
 			</form>
 
-			{#if !vault.cloud}
+			{#key vault.id}<ResyncPanel />{/key}
+
+			{#if !vault.cloud && vault.kind !== 'folder'}
 				<section class="panel" aria-labelledby="history-h">
 					<h2 id="history-h">Recent history</h2>
 					{#if history === null}
@@ -633,7 +649,9 @@
 				<p class="hint">
 					{vault.cloud
 						? `Deletes this browser's copy. The folder in ${serviceLabel(vault.cloud)} is not affected`
-						: 'Deletes the local clone and index. The remote repository is not affected'}{app.unsynced
+						: vault.kind === 'folder'
+							? 'Forgets the folder here. Nothing in it is deleted'
+							: 'Deletes the local clone and index. The remote repository is not affected'}{app.unsynced
 						? `, but your ${app.unsynced} unsynced ${app.unsynced === 1 ? 'change' : 'changes'} will be lost`
 						: ''}.
 				</p>

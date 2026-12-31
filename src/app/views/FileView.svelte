@@ -41,6 +41,12 @@
 		void app.rev;
 		return app.vault.fileNode(path);
 	});
+	/** Another note has the same ID, and links go to that one: this is the only page for this file. */
+	const twin = $derived.by(() => {
+		void app.rev;
+		const other = node && app.vault.node(node.id);
+		return other && other !== node ? other : undefined;
+	});
 	const title = $derived(
 		file?.index.title ??
 			path
@@ -64,7 +70,7 @@
 	});
 
 	$effect(() => {
-		if (node) pane.redirect(href.node(node.id));
+		if (node && !twin) pane.redirect(href.node(node.id));
 	});
 	$effect(() => {
 		document.title = file ? `${title} · Mycelium` : 'Not found · Mycelium';
@@ -210,10 +216,22 @@
 			</div>
 			<p class="path"><Icon name="file" size={13} />{path}</p>
 			<h1 id="file-title">{title}</h1>
-			<p class="hint">
-				A file without an <code>:ID:</code>: org-roam doesn't treat it as a note, so it has no
-				backlinks. Its tasks still show on the agenda.
-			</p>
+			{#if node && twin}
+				<div class="twin">
+					<p class="hint">
+						This note has the same ID as <a href={href.node(twin.id)}>{twin.title}</a>
+						(<code>{twin.file}</code>), so links open that one.
+					</p>
+					<button type="button" class="btn small" onclick={() => app.renewId(node)}
+						>Give it a new ID</button
+					>
+				</div>
+			{:else}
+				<p class="hint">
+					A file without an <code>:ID:</code>: org-roam doesn't treat it as a note, so it has no
+					backlinks. Its tasks still show on the agenda.
+				</p>
+			{/if}
 		</header>
 		<div class="swap">
 			{#if pane.editing}
@@ -252,6 +270,12 @@
 {/if}
 
 <style>
+	.twin {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1rem;
+	}
 	/* While the editor loads, the reading view stays; the editor gets ready unseen behind it. */
 	.swap {
 		position: relative;

@@ -60,6 +60,13 @@
 			icon: 'commit',
 			run: () => router.go(href.changes()),
 		},
+		{
+			key: 'cmd:resync',
+			label: 'Resync database',
+			sub: 'Rebuild links, backlinks and search',
+			icon: 'repeat',
+			run: () => void app.resync(),
+		},
 		{ key: 'cmd:text+', label: 'Larger text', icon: 'plus', run: () => app.stepTextSize(1) },
 		{ key: 'cmd:text-', label: 'Smaller text', icon: 'feather', run: () => app.stepTextSize(-1) },
 		{ key: 'cmd:text0', label: 'Reset text size', icon: 'feather', run: () => app.stepTextSize(0) },

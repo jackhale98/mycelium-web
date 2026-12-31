@@ -11,7 +11,13 @@ import git from 'isomorphic-git';
 import http from 'isomorphic-git/http/web';
 import { INDEX_VERSION, scanFile } from '$lib/org';
 import { db, fileKey, requestPersistence, type CachedFile, type VaultRecord } from '$lib/store/db';
-import { detectKeywords, detectLayout, inVault } from '$lib/vault/layout';
+import {
+	DEFAULT_LAYOUT,
+	detectKeywords,
+	detectVault,
+	inVault,
+	type VaultLayout,
+} from '$lib/vault/layout';
 import type { VaultFile } from '$lib/vault/vault';
 import { exclusive } from '$lib/store/lock';
 import { decodeText, isTextPath } from '$lib/vault/files';
@@ -37,7 +43,14 @@ export type FileStatus = { path: string; status: 'added' | 'modified' | 'deleted
 /** Pull results that change files carry the new texts for the vault to apply. */
 export type WorkspacePull =
 	| Exclude<PullResult, { status: 'pulled' } | { status: 'merged' }>
-	| { status: 'pulled' | 'merged'; changes: { path: string; source: string | null }[] };
+	| {
+			status: 'pulled' | 'merged';
+			changes: { path: string; source: string | null }[];
+			/** Everything that changed, pictures and other files included. */
+			paths: string[];
+			/** The notes turned out to be in another folder: read the vault again. */
+			moved: boolean;
+	  };
 
 export type { FileConflict, PushResult };
 
@@ -45,6 +58,8 @@ function fsFor(id: string, wipe = false) {
 	return new LightningFS(`mycelium-repo-${id}`, wipe ? { wipe: true } : undefined);
 }
 
+const isOrg = (path: string) => path.toLowerCase().endsWith('.org');
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const yieldToUi = () => new Promise((r) => setTimeout(r, 0));
 const hash = async (content: string | Uint8Array) => (await git.hashBlob({ object: content })).oid;
 
@@ -81,7 +96,7 @@ export class Workspace {
 		onProgress?: (p: LoadProgress) => void,
 	): Promise<Workspace> {
 		const ws = new Workspace(record);
-		await ws.repo.clone((p: Progress) =>
+		record.remoteBranches = await ws.repo.clone((p: Progress) =>
 			onProgress?.({ phase: p.phase, ratio: p.total ? p.loaded / p.total : null }),
 		);
 		await ws.#detect();
@@ -104,19 +119,88 @@ export class Workspace {
 	}
 
 	async #detect() {
-		const files = await this.repo.files((p) => p.toLowerCase().endsWith('.org'));
-		const sample: { path: string; hasId: boolean }[] = [];
-		const texts: string[] = [];
-		for (const [path, oid] of files) {
-			const text = await this.repo.readBlob(oid);
-			texts.push(text);
-			sample.push({ path, hasId: /^[ \t]*:ID:[ \t]+\S/im.test(text) });
-		}
-		this.record.layout = detectLayout(sample);
-		this.record.keywords = detectKeywords(texts);
+		const { layout, keywords } = await this.#look();
+		this.record.layout = layout;
+		this.record.keywords = keywords;
 		this.record.branch = await this.repo.branch();
 		await db().vaults.put(this.record);
 		void requestPersistence();
+	}
+
+	/** What the committed org files suggest: where the notes are, and the TODO keywords. */
+	async #look() {
+		const files: { path: string; source: string }[] = [];
+		for (const [path, oid] of await this.repo.files(isOrg))
+			files.push({ path, source: await this.repo.readBlob(oid) });
+		return detectVault(files);
+	}
+
+	/**
+	 * The files were replaced: are the notes still where the layout says? A branch
+	 * may keep them in another folder (or a pull have moved them, or brought the
+	 * first ones), and then none would be found. Where they are is looked for only
+	 * if so: a layout that finds notes stays, as it may have been set by hand.
+	 */
+	async #relocate(had: boolean, from?: string): Promise<boolean> {
+		const org = [...(await this.repo.files(isOrg)).keys()];
+		const finds = (l: VaultLayout | undefined) => !!l && org.some((p) => inVault(l, p));
+		const now = this.record.layout;
+		const branch = await this.repo.branch();
+		const known = this.record.layouts?.[branch];
+		const patch: Partial<VaultRecord> = {};
+		if (from && finds(known)) patch.layout = known!;
+		else if (org.length && (!finds(now) || (!had && same(now, DEFAULT_LAYOUT)))) {
+			const { layout, keywords } = await this.#look();
+			patch.layout = layout;
+			// The first notes: nobody chose the keywords yet.
+			if (!had && same(this.record.keywords, detectKeywords([]))) patch.keywords = keywords;
+		}
+		const moved = !!patch.layout && !same(patch.layout, now);
+		if (from && (moved || this.record.layouts))
+			patch.layouts = { ...this.record.layouts, [from]: now };
+		await this.updateRecord(patch);
+		if (patch.keywords) await this.clearCache();
+		return moved || !!patch.keywords;
+	}
+
+	/**
+	 * Replace files (a pull, a switch), leaving a note while it runs: if the page
+	 * is closed half-way, the next `load` puts it right.
+	 */
+	async #moving<T>(task: () => Promise<T>): Promise<T> {
+		await this.updateRecord({ moving: true });
+		try {
+			const result = await task();
+			await this.updateRecord({ moving: false });
+			return result;
+		} catch (e) {
+			// Nor is it left half done if it fails (no room for the files, say).
+			await this.#settle().catch(() => undefined);
+			throw e;
+		}
+	}
+
+	/** Every file as its commit has it, but for edits; ones not listed yet are. */
+	async #settle(): Promise<{ restored: string[]; edited: string[] }> {
+		const result = await this.repo.settle(this.#dirty);
+		for (const path of result.edited) this.#dirty.add(path);
+		await this.#saveDirty();
+		await this.updateRecord({ moving: false });
+		return result;
+	}
+
+	/**
+	 * Start the index afresh, and check the files against the last commit on the
+	 * way (see `GitRepo.settle`). Nothing written here is lost: edits that weren't
+	 * listed as changes are found again (`edited`). `load` then reads every note.
+	 */
+	resync(): Promise<{ restored: string[]; edited: string[] }> {
+		return this.#exclusive(async () => {
+			const result = await this.#settle();
+			await this.clearCache();
+			await this.#relocate(true);
+			return result;
+		});
 	}
 
 	get dirty(): ReadonlySet<string> {
@@ -153,6 +237,12 @@ export class Workspace {
 	async load(onProgress?: (p: LoadProgress) => void): Promise<VaultFile[]> {
 		const keywords = this.record.keywords;
 		onProgress?.({ phase: 'Reading notes', ratio: null });
+		if (this.record.moving && !this.passive)
+			await this.#exclusive(async () => {
+				// (Or another tab was still at it, and has finished.)
+				if ((await db().vaults.get(this.record.id))?.moving) await this.#settle();
+				this.record.moving = false;
+			});
 		const head = await this.repo.files((p) => inVault(this.record.layout, p));
 		const paths = new Set([
 			...head.keys(),
@@ -341,9 +431,17 @@ export class Workspace {
 	}
 
 	async fetch(onProgress?: (p: LoadProgress) => void) {
-		return this.repo.fetch((p) =>
-			onProgress?.({ phase: p.phase, ratio: p.total ? p.loaded / p.total : null }),
-		);
+		const [counts] = await Promise.all([
+			this.repo.fetch((p) =>
+				onProgress?.({ phase: p.phase, ratio: p.total ? p.loaded / p.total : null }),
+			),
+			// Branches made elsewhere can then be switched to.
+			this.repo.listRemoteBranches().then(
+				(remoteBranches) => this.updateRecord({ remoteBranches }),
+				() => undefined,
+			),
+		]);
+		return counts;
 	}
 
 	/** Pull, refusing to touch files with uncommitted edits. Changed files come back for the vault. */
@@ -357,9 +455,11 @@ export class Workspace {
 	}
 
 	async #integrate(resolutions?: Map<string, Resolution>): Promise<WorkspacePull> {
-		const result = await this.repo.integrate(this.#dirty, resolutions);
+		const had = (await this.repo.files((p) => inVault(this.record.layout, p))).size > 0;
+		const result = await this.#moving(() => this.repo.integrate(this.#dirty, resolutions));
 		await this.#touchSync(result.status);
 		if (result.status !== 'pulled' && result.status !== 'merged') return result;
+		const moved = await this.#relocate(had);
 		const head = await this.repo.files((p) => inVault(this.record.layout, p));
 		const changes = await Promise.all(
 			result.changed
@@ -369,7 +469,7 @@ export class Workspace {
 					source: head.has(path) ? await this.repo.readBlob(head.get(path)!) : null,
 				})),
 		);
-		return { status: result.status, changes };
+		return { status: result.status, changes, paths: result.changed, moved };
 	}
 
 	async push(onProgress?: (p: LoadProgress) => void): Promise<PushResult> {
@@ -396,7 +496,8 @@ export class Workspace {
 		const [current, local, remote] = await Promise.all([
 			this.repo.branch(),
 			this.repo.branches(),
-			this.repo.remoteBranches(),
+			// (What git has are only the ones fetched so far.)
+			this.record.remoteBranches ?? this.repo.remoteBranches(),
 		]);
 		return { current, local, remote: remote.filter((b) => !local.includes(b)) };
 	}
@@ -404,11 +505,15 @@ export class Workspace {
 	/** Switch branches (requires no uncommitted changes). The caller reloads the vault. */
 	async switchBranch(name: string): Promise<void> {
 		await this.#exclusive(async () => {
+			// (Edited back to what was committed is no change.)
+			if (this.#dirty.size) await this.#status();
 			if (this.#dirty.size)
 				throw new Error('Commit or discard your changes before switching branches.');
-			await this.repo.switchBranch(name);
+			const from = await this.repo.branch();
+			await this.#moving(() => this.repo.switchBranch(name));
+			await this.updateRecord({ branch: name });
+			await this.#relocate(true, from);
 		});
-		await this.updateRecord({ branch: name });
 	}
 
 	async createBranch(name: string): Promise<void> {

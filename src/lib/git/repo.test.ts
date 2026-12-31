@@ -273,6 +273,44 @@ describe('GitRepo', () => {
 		await a.switchBranch('main');
 	});
 
+	it('finishes a pull that was cut short, and keeps edits nobody listed', async () => {
+		const dir = join(root, 'cut-short');
+		const repo = new GitRepo(
+			{ promises: fs.promises },
+			http,
+			dir,
+			{ ...config(), url: null, branch: 'main' },
+			() => null,
+		);
+		const text = async (path: string) =>
+			repo.readBlob((await repo.files((p) => p === path)).get(path)!);
+		await repo.init(
+			['a', 'b', 'c'].map((n) => ({ path: `${n}.org`, content: `${n} old\n` })),
+			'One',
+		);
+		const old = await repo.readWorkingBytes('a.org');
+		// As a pull does: the branch moves on first, then the files follow. Here they don't.
+		const index = fs.readFileSync(join(dir, '.git/index'));
+		await repo.commit([{ path: 'a.org', content: 'a pulled\n' }], 'Pulled');
+		fs.writeFileSync(join(dir, '.git/index'), index);
+		fs.writeFileSync(join(dir, 'a.org'), old!);
+
+		// A commit of something else leaves what was pulled alone.
+		await repo.commit([{ path: 'b.org', content: 'b new\n' }], 'Mine');
+		expect(await text('a.org')).toBe('a pulled\n');
+		expect(await text('b.org')).toBe('b new\n');
+
+		fs.writeFileSync(join(dir, 'c.org'), 'c typed\n');
+		fs.writeFileSync(join(dir, 'new.org'), 'new\n');
+		expect(await repo.settle(new Set())).toEqual({
+			restored: ['a.org'],
+			edited: ['c.org', 'new.org'],
+		});
+		expect(await repo.readWorking('a.org')).toBe('a pulled\n');
+		expect(await repo.readWorking('c.org')).toBe('c typed\n');
+		expect(await repo.settle(new Set(['c.org', 'new.org']))).toEqual({ restored: [], edited: [] });
+	});
+
 	it('exposes history and branches', async () => {
 		const a = open('clone-a');
 		const history = await a.log(10, 'new.org');

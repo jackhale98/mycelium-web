@@ -48,9 +48,9 @@
 		<p class="empty">No notes link here yet.</p>
 	{:else}
 		<ul class="groups">
-			{#each groups as group (group.from.id)}
+			{#each groups as group (`${group.from.file}:${group.from.id}`)}
 				<li class="group">
-					<a class="group-title" href={href.node(group.from.id)}>
+					<a class="group-title" href={app.nodeHref(group.from)}>
 						{group.from.title}
 						{#if group.from.olp.length}<span class="olp">{group.from.olp.join(' › ')}</span>{/if}
 					</a>
@@ -76,9 +76,9 @@
 			<span class="count">{refCount}</span>
 		</h2>
 		<ul class="groups">
-			{#each refGroups as group (group.from.id)}
+			{#each refGroups as group (`${group.from.file}:${group.from.id}`)}
 				<li class="group">
-					<a class="group-title" href={href.node(group.from.id)}>
+					<a class="group-title" href={app.nodeHref(group.from)}>
 						{group.from.title}
 						{#if group.from.olp.length}<span class="olp">{group.from.olp.join(' › ')}</span>{/if}
 					</a>

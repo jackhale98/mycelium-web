@@ -379,7 +379,7 @@
 				</h1>
 				{#if node.aliases.length && !pane.editing}
 					<p class="aliases">
-						Also known as {#each node.aliases as alias, i (alias)}<em>{alias}</em>{i <
+						Also known as {#each node.aliases as alias, i (i)}<em>{alias}</em>{i <
 							node.aliases.length - 1
 								? ', '
 								: ''}{/each}

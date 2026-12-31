@@ -213,7 +213,8 @@
 		{/if}
 		{#if h.tags.length}
 			<span class="htags"
-				>{#each h.tags as tag (tag)}<a class="tag" href={href.tags(tag)}>#{tag}</a>{/each}</span
+				>{#each new Set(h.tags) as tag (tag)}<a class="tag" href={href.tags(tag)}>#{tag}</a
+					>{/each}</span
 			>
 		{/if}
 	</div>

@@ -86,7 +86,6 @@ export function dailyDate(layout: VaultLayout, path: string): string | null {
 	return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
 
-/** `true` when `path` is an org file org-roam would index for this layout. */
 /**
  * `org-roam-file-exclude-regexp` defaults to `org-attach-id-dir` ("data/"),
  * matched anywhere in the path relative to the roam directory — so
@@ -94,11 +93,25 @@ export function dailyDate(layout: VaultLayout, path: string): string | null {
  */
 const EXCLUDE_RE = /data\//;
 
+/** `true` when `path` is an org file org-roam would index for this layout. */
 export function inVault(layout: VaultLayout, path: string): boolean {
 	if (!path.toLowerCase().endsWith('.org')) return false;
 	if (layout.roamDir && !path.startsWith(`${layout.roamDir}/`)) return false;
 	const relative = layout.roamDir ? path.slice(layout.roamDir.length + 1) : path;
 	return !EXCLUDE_RE.test(relative);
+}
+
+/** What org files suggest: where the notes are, and the vault's TODO keywords. */
+export function detectVault(files: readonly { path: string; source: string }[]): {
+	layout: VaultLayout;
+	keywords: ReturnType<typeof detectKeywords>;
+} {
+	return {
+		layout: detectLayout(
+			files.map((f) => ({ path: f.path, hasId: /^[ \t]*:ID:[ \t]+\S/im.test(f.source) })),
+		),
+		keywords: detectKeywords(files.map((f) => f.source)),
+	};
 }
 
 /** Path for a new node file: `%<%Y%m%d%H%M%S>-${slug}.org` in the roam directory. */

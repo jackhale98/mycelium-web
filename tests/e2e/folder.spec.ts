@@ -2,6 +2,7 @@
 /// origin-private file system, which has the same handle API as a real folder.
 
 import { expect, test, type Page } from '@playwright/test';
+import { folder } from '../support/folder';
 import { pickState } from '../support/task-state';
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'File System Access is Chromium-only');
@@ -116,6 +117,8 @@ async function done(page: Page) {
 test('edits made outside the app show on coming back, and are merged, not overwritten', async ({
 	page,
 }) => {
+	// As in a browser that can't tell the app of changes: it finds out on coming back, or saving.
+	await page.addInitScript(() => Reflect.deleteProperty(globalThis, 'FileSystemObserver'));
 	const disk = await openFolder(page, utf8(note(body)));
 	await page.goto('app#/node/g1');
 	await disk.write(note(`${body}From Emacs.\n`));
@@ -131,6 +134,8 @@ test('edits made outside the app show on coming back, and are merged, not overwr
 	await expect(page.getByText('From Emacs, twice.')).toBeVisible();
 
 	// The same line on both sides: both versions are kept, and it says so.
+	// (Once it has stopped looking for more changes; it would just show this one.)
+	await page.waitForTimeout(2500);
 	await page.getByRole('button', { name: /^DONE\. Change task state/ }).waitFor();
 	await disk.write(merged.replace('* DONE Plant garlic', '* TODO Plant garlic and onions'));
 	await page.getByRole('button', { name: /^DONE\. Change task state/ }).click();
@@ -161,4 +166,68 @@ test('a note in another encoding is shown but never rewritten; a byte order mark
 	await expect
 		.poll(async () => (await disk.read())['garden.org'])
 		.toEqual([...bom, ...utf8(note(body.replace('TODO', 'DONE')))]);
+});
+
+/** Git at work in the folder: files removed, then others written, one at a time. */
+const checkout = (page: Page, gone: string[], files: Record<string, string>) =>
+	page.evaluate(
+		async ({ gone, files }) => {
+			const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('notes');
+			for (const path of gone) await root.removeEntry(path, { recursive: true });
+			for (const [path, text] of Object.entries(files)) {
+				await new Promise((r) => setTimeout(r, 150));
+				const parts = path.split('/');
+				const name = parts.pop()!;
+				let dir = root;
+				for (const p of parts) dir = await dir.getDirectoryHandle(p, { create: true });
+				const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
+				await out.write(text);
+				await out.close();
+			}
+		},
+		{ gone, files },
+	);
+
+test('another branch checked out in the folder shows by itself, links and all', async ({
+	page,
+	isMobile,
+}) => {
+	test.skip(isMobile, 'Folders open on computers');
+	const n = (id: string, title: string, text: string) =>
+		`:PROPERTIES:\n:ID: ${id}\n:END:\n#+title: ${title}\n\n${text}\n`;
+	await folder(page, {
+		'a.org': n('a', 'Alpha', 'To [[id:b][Beta]].'),
+		'b.org': n('b', 'Beta', 'Text.'),
+	});
+	await page.goto('app#/node/b');
+	const back = page.getByRole('region', { name: /^Backlinks/ });
+	await expect(back.getByRole('link', { name: 'Alpha' }).first()).toBeVisible();
+
+	// Nobody touches the app. (b.org is removed and written again, as git does.)
+	await checkout(page, ['a.org', 'b.org'], {
+		'c.org': n('c', 'Gamma', 'Now [[id:b][Beta]].'),
+		'b.org': n('b', 'Beta', 'Other text.'),
+	});
+	await expect(back.getByRole('link', { name: 'Gamma' }).first()).toBeVisible();
+	await expect(back.getByRole('link', { name: 'Alpha' })).toHaveCount(0);
+	await expect(page.locator('main')).toContainText('Other text.');
+});
+
+test('a change from outside while a task’s states are open closes them, and keeps both', async ({
+	page,
+}) => {
+	const disk = await openFolder(page, utf8(note(body)));
+	await page.goto('app#/node/g1');
+	const state = page.getByRole('button', { name: /^TODO\. Change task state/ });
+	await state.click();
+	await disk.write(note(`Above.\n\n${body.replace('Plant garlic', 'Plant garlic and onions')}`));
+	await expect(page.locator('main')).toContainText('Plant garlic and onions');
+	// The heading isn't where it was: the menu is gone, rather than change something else.
+	await expect(page.getByRole('menuitemradio')).toHaveCount(0);
+	await expect(page.getByRole('dialog', { name: 'State' })).toHaveCount(0);
+	await state.click();
+	await pickState(page, 'No state');
+	await expect
+		.poll(async () => text((await disk.read())['garden.org']))
+		.toBe(note(`Above.\n\n${body.replace('TODO Plant garlic', 'Plant garlic and onions')}`));
 });

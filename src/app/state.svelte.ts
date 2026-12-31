@@ -85,6 +85,7 @@ import {
 	type OrgData,
 	type PlanningKind,
 	type Change,
+	type RoamNode,
 } from '$lib/org';
 import type { FileConflict, FileStatus, LoadProgress, Workspace } from '$lib/git/workspace';
 import type { CloudState, KeywordTone, SavedAgendaView, VaultRecord } from '$lib/store/db';
@@ -111,11 +112,11 @@ import {
 	type Matcher,
 	type Mention,
 } from '$lib/vault/mentions';
-import { Vault } from '$lib/vault/vault';
+import { Vault, type VaultCheck, type VaultFile } from '$lib/vault/vault';
 import { keepLength } from './keep-length';
 import { fromMinutes } from './planner';
 import { demoDay, demoSources } from './demo';
-import { saveDrafts } from './drafts';
+import { keepBoth, saveDrafts } from './drafts';
 import { folds } from './folds.svelte';
 import { forgetNoted, notedEdits, putBack, Unsaved } from './unsaved';
 import { href } from './router.svelte';
@@ -246,6 +247,14 @@ export type SyncState =
 	| { kind: 'conflict'; conflicts: FileConflict[] }
 	| { kind: 'error'; message: string }
 	| { kind: 'done'; message: string };
+
+/** What a resync found (see `resync`). */
+export interface Resynced extends VaultCheck {
+	/** Files with changes made here that weren't listed as such. */
+	edited: string[];
+	/** Files that had fallen behind the last commit, put right. */
+	restored: string[];
+}
 
 export interface CloudSyncStatus {
 	state: 'idle' | 'syncing' | 'offline' | 'error';
@@ -959,34 +968,67 @@ class AppState {
 	async #refreshFolder() {
 		const ws = this.folder;
 		if (!ws || (await ws.permission()) !== 'granted') return;
-		await this.flush();
-		this.#takeOutside(ws, await ws.outside());
+		// If something changed, it may still be changing (a branch being checked out):
+		// look again until all is quiet.
+		for (let looks = 0; looks < 30; looks++) {
+			await this.flush();
+			if (!this.#takeOutside(ws, await ws.outside())) return;
+			if (await ws.relocate()) await this.#activate(ws, { quiet: true, claim: false });
+			await new Promise((r) => setTimeout(r, 1000));
+			if (this.folder !== ws) return;
+		}
+	}
+
+	/** Stop watching the open folder. */
+	#unwatch: (() => void) | null = null;
+
+	/** Notice changes in a folder vault while the app is open beside Emacs or a terminal. */
+	#watchFolder(ws: Workspace | FolderWorkspace | CloudWorkspace) {
+		this.#unwatch?.();
+		this.#unwatch = null;
+		if (ws.kind !== 'folder') return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const stop = ws.watch(() => {
+			clearTimeout(timer);
+			// A look already under way may have missed this change.
+			timer = setTimeout(() => {
+				void Promise.resolve(this.#folderCheck).finally(() => this.refreshFolder());
+			}, 500);
+		});
+		this.#unwatch = () => {
+			clearTimeout(timer);
+			stop();
+		};
 	}
 
 	/**
 	 * Show changes found on disk. A note edited here since then isn't touched:
-	 * saving it merges the two (see FolderWorkspace).
+	 * saving it merges the two (see FolderWorkspace). Returns whether any were taken.
 	 */
-	#takeOutside(ws: FolderWorkspace, changes: OutsideChange[]) {
-		if (this.folder !== ws) return;
+	#takeOutside(ws: FolderWorkspace, changes: OutsideChange[]): boolean {
+		if (this.folder !== ws) return false;
 		const taken = changes.filter((c) => (this.vault.file(c.path)?.source ?? null) === c.was);
 		for (const c of taken) ws.accept(c);
 		const shown = taken.filter((c) => inVault(this.layout, c.path));
-		if (shown.length) {
-			this.vault.apply(shown);
-			this.rev += 1;
-		}
+		if (shown.length) this.#takeIn(shown);
 		const both = changes.find((c) => c.copy);
 		if (both)
 			this.sync = {
 				kind: 'error',
 				message: `${both.path} was changed outside Mycelium in the same place you edited it. Your version is saved; the other one is next to it, as ${both.copy!.split('/').pop()}.`,
 			};
+		return taken.length > 0;
 	}
 
 	async #activate(
 		ws: Workspace | FolderWorkspace | CloudWorkspace,
-		options: { quiet?: boolean; claim?: boolean; stale?: () => boolean } = {},
+		options: {
+			quiet?: boolean;
+			claim?: boolean;
+			stale?: () => boolean;
+			/** Told how it's going, in place of the loading screen. */
+			progress?: (p: LoadProgress) => void;
+		} = {},
 	): Promise<boolean> {
 		// Opening a vault (not just reading it again for another tab) makes this the
 		// tab that edits it.
@@ -1003,14 +1045,16 @@ class AppState {
 			}
 		}
 		const files = await ws.load((p) => {
-			if (!options.quiet) this.loading = p;
+			if (options.progress) options.progress(p);
+			else if (!options.quiet) this.loading = p;
 		});
 		if (options.stale?.()) return false;
 		this.#dropUrls();
 		this.workspace = ws.kind === 'git' ? ws : null;
 		this.folder = ws.kind === 'folder' ? ws : null;
 		this.cloud = ws.kind === 'cloud' ? ws : null;
-		if (ws.kind === 'folder') ws.onOutside = (change) => this.#takeOutside(ws, [change]);
+		if (ws.kind === 'folder') ws.onOutside = (change) => void this.#takeOutside(ws, [change]);
+		this.#watchFolder(ws);
 		this.cloudSync = {
 			state: 'idle',
 			pending: ws.kind === 'cloud' ? ws.pending.length : 0,
@@ -1044,6 +1088,78 @@ class AppState {
 		return true;
 	}
 
+	/** Files came in from outside the app (a pull, a sync, another program): show them. */
+	#takeIn(changes: { path: string; source: string | null }[]): VaultFile[] {
+		const files = this.vault.apply(changes);
+		for (const { path } of changes) this.#unsaved.forget(path);
+		// How done tasks are logged goes by what the notes do, unless Settings says.
+		const sources = [...this.vault.files.values()].map((f) => f.source);
+		this.logSettings = { ...detectLogSettings(sources), ...this.#ws?.record.log };
+		this.rev += 1;
+		return files;
+	}
+
+	/**
+	 * Read the vault again now that its files are others (another branch's, say).
+	 * `before` is what they said here when that began: anything typed since was
+	 * saved over them, so it's put together with what's there instead.
+	 */
+	async #readAgain(ws: Workspace, before: ReadonlyMap<string, string>) {
+		const progress = ({ phase }: LoadProgress) => (this.sync = { kind: 'busy', phase });
+		let typed: VaultFile[];
+		let edits: number;
+		do {
+			await this.flush();
+			edits = this.#edits;
+			typed = [...this.vault.files.values()].filter((f) => f.source !== before.get(f.path));
+		} while (
+			!(await this.#activate(ws, { claim: false, progress, stale: () => this.#edits !== edits }))
+		);
+		for (const { path, source } of typed) {
+			const { before: there } = await ws.diff(path);
+			if (there !== null)
+				this.#write(path, keepBoth(before.get(path) ?? '', source, there), 'Merge what was typed');
+		}
+	}
+
+	/**
+	 * Build the notes database afresh from the files, for when links, backlinks,
+	 * search or the graph look wrong (org-roam's `org-roam-db-sync`, but always from
+	 * nothing). Notes and unsaved work stay as they are; files that had got out of
+	 * step with git or the cloud are put right. `null` if it couldn't be done now.
+	 */
+	async resync(progress?: (p: LoadProgress) => void): Promise<Resynced | null> {
+		if (!this.#ws && this.#demoReady) await this.#demoReady;
+		const ws = this.#ws;
+		if (!ws || this.sync.kind === 'busy' || !this.#leading()) return null;
+		const busy = (p: LoadProgress) => {
+			this.sync = { kind: 'busy', phase: p.phase };
+			progress?.(p);
+		};
+		try {
+			this.sync = { kind: 'busy', phase: 'Checking files' };
+			progress?.({ phase: 'Checking files', ratio: null });
+			await this.flush();
+			// Anything that couldn't be saved is only here: it's put back at the end.
+			this.#unsaved.note(ws.record.id);
+			const { edited, restored = [] }: { edited: string[]; restored?: string[] } =
+				await ws.resync();
+			if (this.#ws !== ws) return null;
+			await this.#activate(ws, { claim: false, progress: busy });
+			await this.#restoreUnsaved(ws);
+			this.vaults = this.vaults.map((v) => (v.id === ws.record.id ? { ...ws.record } : v));
+			this.#announce();
+			if (ws.kind === 'cloud') await this.syncCloud();
+			else this.sync = { kind: 'done', message: 'Database resynced' };
+			return { edited, restored, ...this.vault.check() };
+		} catch (e) {
+			this.sync = { kind: 'error', message: `Couldn’t resync: ${describeGitError(e)}` };
+			return null;
+		} finally {
+			if (this.sync.kind === 'busy') this.sync = { kind: 'idle' };
+		}
+	}
+
 	async updateVault(patch: Partial<VaultRecord>) {
 		// The demo's repository may still be being built (first visit): wait for it
 		// rather than dropping the change.
@@ -1051,6 +1167,8 @@ class AppState {
 		const ws = this.#ws;
 		if (!ws || !this.#leading()) return;
 		await this.flush();
+		// A folder set by hand is the one to keep to (see FolderWorkspace.relocate).
+		if (patch.layout && ws.kind === 'folder') patch = { ...patch, layouts: {} };
 		await ws.updateRecord(patch);
 		this.vaults = this.vaults.map((v) => (v.id === ws.record.id ? { ...ws.record } : v));
 		if (patch.keywords) await ws.clearCache();
@@ -1224,9 +1342,30 @@ class AppState {
 			: { href: href.file(path, search), title: label };
 	}
 
+	/** Where a note's own page is: a second one with the same ID only has its file's. */
+	nodeHref(node: RoamNode): string {
+		if (this.vault.node(node.id) === node) return href.node(node.id);
+		const top = this.vault.fileNode(node.file);
+		return top && this.vault.node(top.id) === top ? href.node(top.id) : href.file(node.file);
+	}
+
+	/** Give a note or heading an ID of its own, where another one has the same. */
+	renewId(node: RoamNode) {
+		const file = this.vault.file(node.file);
+		if (!file) return;
+		const at = node.level ? node.pos : null;
+		this.#edit(
+			node.file,
+			(s) => setProperty(s, at, 'ID', crypto.randomUUID(), file.index.keywords),
+			`New ID for ${node.title}`,
+		);
+	}
+
 	// ------------------------------------------------------------------ files
 
 	#urls = new Map<string, Promise<string | null>>();
+	/** Changes when files behind `fileUrl` do. */
+	urlsRev = $state(0);
 
 	/** A text file from the vault's storage (notes first, then any file), or `null`. */
 	async readText(path: string): Promise<string | null> {
@@ -1268,6 +1407,7 @@ class AppState {
 			void url.then((u) => u && URL.revokeObjectURL(u));
 			this.#urls.delete(key);
 		}
+		this.urlsRev += 1;
 	}
 
 	/** Resolves once every pending autosave has been written. */
@@ -2665,11 +2805,17 @@ class AppState {
 		const ws = this.workspace;
 		if (!ws || !this.#leading()) return;
 		await this.flush();
-		const text = await ws.discard(path);
+		const source = await ws.discard(path);
+		// Only notes are indexed: not archives, pictures, or org files elsewhere.
+		if (inVault(this.layout, path)) {
+			const [file] = this.#takeIn([{ path, source }]);
+			await ws.cache([{ path, source, ...(file ? { file } : {}) }]);
+		} else {
+			this.#unsaved.forget(path);
+			this.#dropUrls(path);
+			this.rev += 1;
+		}
 		this.#announce();
-		const [file] = this.vault.apply([{ path, source: text }]);
-		await ws.cache([{ path, source: text, ...(file ? { file } : {}) }]);
-		this.rev += 1;
 		await this.refreshGit();
 	}
 
@@ -2751,11 +2897,15 @@ class AppState {
 	async pull(resolutions?: Map<string, Resolution>) {
 		if (this.cloud) return this.syncCloud({ resolutions });
 		await this.#run('Pulling', async (ws) => {
-			const before = new Map([...this.vault.files].map(([p, f]) => [p, f.source]));
-			const result = await ws.pull(
-				resolutions,
-				(p) => (this.sync = { kind: 'busy', phase: p.phase }),
-			);
+			const before = this.#texts();
+			const head = await ws.repo.head().catch(() => null);
+			const result = await ws
+				.pull(resolutions, (p) => (this.sync = { kind: 'busy', phase: p.phase }))
+				.catch(async (e) => {
+					// Failed, but after the new commits were in: show what's there now.
+					if ((await ws.repo.head().catch(() => null)) !== head) await this.#readAgain(ws, before);
+					throw e;
+				});
 			switch (result.status) {
 				case 'conflict':
 					this.sync = { kind: 'conflict', conflicts: result.conflicts };
@@ -2777,21 +2927,24 @@ class AppState {
 					return;
 				case 'pulled':
 				case 'merged': {
-					const n = result.changes.length;
-					this.sync = {
+					const n = result.paths.length;
+					const done: SyncState = {
 						kind: 'done',
 						message:
 							result.status === 'merged'
 								? `Merged ${n} ${n === 1 ? 'file' : 'files'} — push when ready`
 								: `Pulled ${n} ${n === 1 ? 'file' : 'files'}`,
 					};
+					if (result.moved) await this.#readAgain(ws, before);
+					this.sync = done;
+					if (result.moved) return;
+					for (const p of result.paths) if (!inVault(this.layout, p)) this.#dropUrls(p);
 					const text = (path: string) => this.vault.file(path)?.source ?? null;
 					const was = (path: string) => before.get(path) ?? null;
 					const typed = result.changes.filter(
 						({ path, source }) => text(path) !== was(path) && text(path) !== source,
 					);
-					const files = this.vault.apply(result.changes.filter((c) => !typed.includes(c)));
-					this.rev += 1;
+					const files = this.#takeIn(result.changes.filter((c) => !typed.includes(c)));
 					for (const { path, source } of typed) {
 						// Edited here while files were being replaced: that edit is saved over
 						// what came in, so put the two together.
@@ -2852,12 +3005,22 @@ class AppState {
 		const ws = this.workspace;
 		if (!ws) return;
 		await this.#run(`Switching to ${name}`, async () => {
+			const before = this.#texts();
+			const from = await ws.repo.branch();
 			await ws.switchBranch(name);
-			await ws.clearCache();
-			await this.#activate(ws);
+			try {
+				await this.#readAgain(ws, before);
+			} catch (e) {
+				// Its notes can't be read: back to the branch that's still on screen.
+				await ws.switchBranch(from).catch(() => undefined);
+				throw e;
+			}
 			this.sync = { kind: 'done', message: `On ${name}` };
 		});
 	}
+
+	/** What every note says now. */
+	#texts = () => new Map([...this.vault.files].map(([path, f]) => [path, f.source]));
 
 	async createBranch(name: string) {
 		await this.#run(`Creating ${name}`, async (ws) => {
@@ -3052,10 +3215,7 @@ class AppState {
 			// They overlap: the next sync merges both against what they started from.
 			else await ws.rebase(path, base);
 		}
-		if (apply.length) {
-			this.vault.apply(apply);
-			this.rev += 1;
-		}
+		if (apply.length) this.#takeIn(apply);
 	}
 
 	/** Watch for moments to sync: coming back to the app, reconnecting, and every minute. */

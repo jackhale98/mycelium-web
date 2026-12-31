@@ -11,7 +11,7 @@ import { db, fileKey, requestPersistence, type CachedFile, type VaultRecord } fr
 import { exclusive } from '$lib/store/lock';
 import { mergeText } from '$lib/git/merge';
 import { decodeText, encodeText, NotUtf8 } from './files';
-import { detectKeywords, detectLayout, inVault } from './layout';
+import { detectVault, inVault, type VaultLayout } from './layout';
 import type { VaultFile } from './vault';
 import type { LoadProgress } from '$lib/git/workspace';
 
@@ -20,6 +20,13 @@ interface PermissionHandle {
 	queryPermission(options: PermissionMode): Promise<PermissionState>;
 	requestPermission(options: PermissionMode): Promise<PermissionState>;
 }
+/** The parts of the File System Observer API used here (not in TypeScript's library yet). */
+type ObserverClass = new (
+	callback: (records: { type: string; relativePathComponents: string[] | null }[]) => void,
+) => {
+	observe(handle: FileSystemHandle, options: { recursive: boolean }): Promise<void>;
+	disconnect(): void;
+};
 type DirectoryEntries = AsyncIterable<[string, FileSystemHandle]>;
 
 /** Folders whose contents never belong to the vault. */
@@ -104,23 +111,50 @@ export class FolderWorkspace {
 		root: FileSystemDirectoryHandle,
 	): Promise<FolderWorkspace> {
 		const ws = new FolderWorkspace(record, root);
-		const files = await ws.#walk();
-		const sample: { path: string; hasId: boolean }[] = [];
-		const texts: string[] = [];
-		for (const [path, handle] of files) {
-			if (!ORG_RE.test(path)) continue;
-			const text = await (await handle.getFile()).text();
-			texts.push(text);
-			sample.push({ path, hasId: /^[ \t]*:ID:[ \t]+\S/im.test(text) });
-		}
-		record.layout = detectLayout(sample);
-		record.keywords = detectKeywords(texts);
+		const { layout, keywords } = await ws.#look(await ws.#walk());
+		record.layout = layout;
+		record.keywords = keywords;
 		await db().transaction('rw', db().vaults, db().handles, async () => {
 			await db().vaults.put(record);
 			await db().handles.put({ id: record.id, handle: root });
 		});
 		void requestPersistence();
 		return ws;
+	}
+
+	/** What the org files suggest: where the notes are, and the TODO keywords. */
+	async #look(files: ReadonlyMap<string, FileSystemFileHandle>) {
+		const org: { path: string; source: string }[] = [];
+		for (const [path, handle] of files)
+			if (ORG_RE.test(path)) {
+				const file = await handle.getFile().catch(missing);
+				if (file) org.push({ path, source: await file.text() });
+			}
+		return detectVault(org);
+	}
+
+	/**
+	 * After the folder's files changed: are the notes still where the layout says?
+	 * Another branch checked out there may keep them elsewhere. If none are found,
+	 * look where they are; once the old place has notes again, go back to it.
+	 * `true` if the layout is another one now: `load` again.
+	 */
+	relocate(): Promise<boolean> {
+		return this.#exclusive(async () => {
+			const files = await this.#walk();
+			const org = [...files.keys()].filter((p) => ORG_RE.test(p));
+			const finds = (l: VaultLayout | undefined) => !!l && org.some((p) => inVault(l, p));
+			const { layout, layouts } = this.record;
+			if (finds(layouts?.before))
+				await this.updateRecord({ layout: layouts!.before!, layouts: {} });
+			else if (org.length && !finds(layout))
+				await this.updateRecord({
+					layout: (await this.#look(files)).layout,
+					layouts: { before: layout },
+				});
+			else return false;
+			return true;
+		});
 	}
 
 	/** Current permission; `prompt` means `requestAccess()` must run from a click. */
@@ -145,7 +179,8 @@ export class FolderWorkspace {
 			).entries()) {
 				if (handle.kind === 'directory') {
 					if (name.startsWith('.') || SKIP_DIRS.has(name)) continue;
-					await visit(handle as FileSystemDirectoryHandle, `${prefix}${name}/`);
+					// (A folder may go while it's being listed.)
+					await visit(handle as FileSystemDirectoryHandle, `${prefix}${name}/`).catch(missing);
 				} else out.set(`${prefix}${name}`, handle as FileSystemFileHandle);
 			}
 		};
@@ -171,11 +206,40 @@ export class FolderWorkspace {
 				const was = this.#disk.get(path) ?? null;
 				if (was !== source) out.push({ path, source, was });
 			}
-			for (const [path, was] of this.#disk)
-				if (!now.has(path) && inVault(this.record.layout, path))
-					out.push({ path, source: null, was });
+			const gone = [...this.#disk.keys()].filter(
+				(path) => !now.has(path) && inVault(this.record.layout, path),
+			);
+			// Git and most editors replace a file by removing it first: gone only if it
+			// still is in a moment.
+			if (gone.length) await new Promise((r) => setTimeout(r, 400));
+			for (const path of gone)
+				if (!(await this.#file(path).catch(() => true)))
+					out.push({ path, source: null, was: this.#disk.get(path)! });
 			return out;
 		});
+	}
+
+	/** When each file was last written from here. */
+	#wrote = new Map<string, number>();
+
+	/**
+	 * Be told when notes in the folder change (where the browser can: Chrome and
+	 * Edge 133). Returns how to stop.
+	 */
+	watch(changed: () => void): () => void {
+		const { FileSystemObserver } = globalThis as unknown as { FileSystemObserver?: ObserverClass };
+		if (!FileSystemObserver) return () => undefined;
+		const observer = new FileSystemObserver((records) => {
+			const ours = (path: string) => Date.now() - (this.#wrote.get(path) ?? 0) < 3000;
+			// (`unknown`: some changes were missed. `errored`: it's no longer watching.)
+			const news = records.some(({ type, relativePathComponents }) => {
+				const path = (relativePathComponents ?? []).join('/');
+				return type === 'unknown' || (inVault(this.record.layout, path) && !ours(path));
+			});
+			if (news) changed();
+		});
+		observer.observe(this.root, { recursive: true }).catch(() => undefined);
+		return () => observer.disconnect();
 	}
 
 	/** The vault now has what's on disk. (Otherwise, the next save merges it.) */
@@ -195,7 +259,9 @@ export class FolderWorkspace {
 		const fresh: CachedFile[] = [];
 		let done = 0;
 		for (const path of paths) {
-			const file = await all.get(path)!.getFile();
+			// Gone since the folder was listed (a checkout running now, say).
+			const file = await all.get(path)!.getFile().catch(missing);
+			if (!file) continue;
 			const oid = `${file.size}:${file.lastModified}`;
 			const hit = cached.get(path);
 			this.unreadable.delete(path);
@@ -261,8 +327,7 @@ export class FolderWorkspace {
 			const [dir, name] = await this.#dirFor(path, false);
 			return await (await dir.getFileHandle(name)).getFile();
 		} catch (e) {
-			if ((e as DOMException)?.name === 'NotFoundError') return null;
-			throw e;
+			return missing(e);
 		}
 	}
 
@@ -273,10 +338,12 @@ export class FolderWorkspace {
 	}
 
 	async writeBytes(path: string, bytes: Uint8Array): Promise<void> {
+		this.#wrote.set(path, Date.now());
 		const [dir, name] = await this.#dirFor(path, true);
 		const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
 		await writable.write(bytes as unknown as ArrayBuffer);
 		await writable.close();
+		this.#wrote.set(path, Date.now());
 	}
 
 	/** Write files to disk (or delete them, for `null`), merging with changes made there. */
@@ -353,6 +420,13 @@ export class FolderWorkspace {
 		await db().vaults.update(this.record.id, patch);
 	}
 
+	/** Start the index afresh: `load` then reads every note from disk again. */
+	async resync(): Promise<{ edited: string[] }> {
+		await this.clearCache();
+		await this.relocate();
+		return { edited: [] };
+	}
+
 	async clearCache(): Promise<void> {
 		await db().files.where('vaultId').equals(this.record.id).delete();
 	}
@@ -364,5 +438,11 @@ export class FolderWorkspace {
 		await db().handles.delete(this.record.id);
 	}
 }
+
+/** A file that isn't there is `null`; any other trouble is passed on. */
+const missing = (e: unknown): null => {
+	if ((e as DOMException)?.name === 'NotFoundError') return null;
+	throw e;
+};
 
 const decoded = async (file: File) => decodeText(new Uint8Array(await file.arrayBuffer()));

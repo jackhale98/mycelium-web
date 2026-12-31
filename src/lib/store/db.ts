@@ -30,6 +30,12 @@ export interface VaultRecord {
 	lastSync: number | null;
 	/** Paths with uncommitted edits in the working tree. */
 	dirty?: string[];
+	/** The remote's branches, as of the last clone, fetch or pull. */
+	remoteBranches?: string[];
+	/** Where the notes are on branches that keep them elsewhere than `layout` says. */
+	layouts?: Record<string, VaultLayout>;
+	/** Files are being replaced (a pull, a switch). Still set on opening: it was cut short. */
+	moving?: boolean;
 	/** The demo only: the day its notes were dated for when it was made. */
 	demoDay?: string;
 	/** The inbox file (relative to the vault): its top-level headings are undecided. */

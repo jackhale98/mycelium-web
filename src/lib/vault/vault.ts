@@ -30,6 +30,16 @@ export interface AgendaItem extends HeadlineEntry {
 	node: RoamNode | null;
 }
 
+export interface VaultCheck {
+	notes: number;
+	/** `id:` links between them (what backlinks and the graph are made of). */
+	links: number;
+	/** Notes and headings that have the same id: a link to it opens only the first. */
+	duplicates: RoamNode[][];
+	/** `id:` links to something that isn't in the vault. */
+	broken: Backlink[];
+}
+
 export class Vault {
 	readonly files = new Map<string, VaultFile>();
 	readonly nodes = new Map<string, RoamNode>();
@@ -51,6 +61,7 @@ export class Vault {
 	): Vault {
 		const vault = new Vault(keywords);
 		for (const file of files) vault.files.set(file.path, file);
+		vault.sort();
 		vault.rebuild();
 		return vault;
 	}
@@ -62,21 +73,20 @@ export class Vault {
 		const vault = new Vault(keywords);
 		for (const [path, source] of Object.entries(sources))
 			vault.files.set(path, { path, source, index: indexFile(path, source, keywords) });
+		vault.sort();
 		vault.rebuild();
 		return vault;
 	}
 
 	/** Replace one file and recompute derived maps. Returns the new file record. */
 	update(path: string, source: string): VaultFile {
-		const file = { path, source, index: indexFile(path, source, this.keywords) };
-		this.files.set(path, file);
-		this.rebuild();
-		return file;
+		return this.apply([{ path, source }])[0]!;
 	}
 
 	/** Apply several additions, updates and removals with one rebuild. */
 	apply(changes: { path: string; source: string | null }[]): VaultFile[] {
 		const updated: VaultFile[] = [];
+		const known = this.files.size;
 		for (const { path, source } of changes) {
 			if (source === null) this.files.delete(path);
 			else {
@@ -85,8 +95,21 @@ export class Vault {
 				updated.push(file);
 			}
 		}
+		// (A path set again keeps its place; new ones go last.)
+		if (this.files.size !== known || changes.some((c) => c.source === null)) this.sort();
 		this.rebuild();
 		return updated;
+	}
+
+	/**
+	 * Files by path, however they arrived. Where two notes claim the same id or
+	 * title the first one has it, so notes that came with a pull must count as
+	 * they will once the vault is opened again.
+	 */
+	private sort() {
+		const files = [...this.files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+		this.files.clear();
+		for (const [path, file] of files) this.files.set(path, file);
 	}
 
 	private rebuild() {
@@ -112,9 +135,11 @@ export class Vault {
 		}
 		this.byDest.clear();
 		for (const file of this.files.values()) {
+			// (A copy of a note has its ID too: its links are still its own.)
+			const own = new Map(file.index.nodes.toReversed().map((n) => [n.id, n]));
 			for (const link of file.index.links) {
-				const from = this.nodes.get(link.source);
-				if (!from) continue;
+				if (!this.nodes.has(link.source)) continue;
+				const from = own.get(link.source) ?? this.nodes.get(link.source)!;
 				const all = this.byDest.get(link.dest);
 				if (all) all.push({ ...link, from });
 				else this.byDest.set(link.dest, [{ ...link, from }]);
@@ -124,6 +149,23 @@ export class Vault {
 				this.backlinks.get(link.dest)!.push({ ...link, from });
 			}
 		}
+	}
+
+	/** What's in the vault, and what in the notes themselves makes links go wrong. */
+	check(): VaultCheck {
+		const claims = new Map<string, RoamNode[]>();
+		for (const { index } of this.files.values())
+			if (!index.excluded)
+				for (const node of index.nodes)
+					if (this.duplicates.has(node.id))
+						claims.set(node.id, [...(claims.get(node.id) ?? []), node]);
+		const links = [...this.byDest.values()].flat().filter((l) => l.type === 'id');
+		return {
+			notes: this.nodes.size,
+			links: links.length,
+			duplicates: [...claims.values()],
+			broken: links.filter((l) => !this.nodes.has(l.dest)),
+		};
 	}
 
 	/** The node id a link points to, if it points into the vault. */
@@ -166,24 +208,24 @@ export class Vault {
 	reflinksOf(id: string): { from: RoamNode; links: Backlink[] }[] {
 		const node = this.nodes.get(id);
 		if (!node) return [];
-		const groups = new Map<string, { from: RoamNode; links: Backlink[] }>();
+		const groups = new Map<RoamNode, { from: RoamNode; links: Backlink[] }>();
 		for (const ref of node.refs)
 			for (const link of this.byDest.get(ref.ref) ?? []) {
-				const group = groups.get(link.from.id) ?? { from: link.from, links: [] };
+				const group = groups.get(link.from) ?? { from: link.from, links: [] };
 				if (!group.links.some((l) => l.pos === link.pos && l.from.file === link.from.file))
 					group.links.push(link);
-				groups.set(link.from.id, group);
+				groups.set(link.from, group);
 			}
 		return [...groups.values()];
 	}
 
 	/** Backlinks grouped by the node they come from. */
 	backlinksOf(id: string): { from: RoamNode; links: Backlink[] }[] {
-		const groups = new Map<string, { from: RoamNode; links: Backlink[] }>();
+		const groups = new Map<RoamNode, { from: RoamNode; links: Backlink[] }>();
 		for (const link of this.backlinks.get(id) ?? []) {
-			const group = groups.get(link.from.id) ?? { from: link.from, links: [] };
+			const group = groups.get(link.from) ?? { from: link.from, links: [] };
 			group.links.push(link);
-			groups.set(link.from.id, group);
+			groups.set(link.from, group);
 		}
 		return [...groups.values()];
 	}
